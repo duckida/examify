@@ -5,9 +5,10 @@ import PDFViewer from './components/PDFViewer';
 import { saveSession, loadSessionAsync, clearLastSessionKey } from './utils/storage';
 import { arrayBufferToBase64, getPDFPageCountFromBuffer } from './utils/pdf';
 import { track } from './utils/analytics';
+import { runJob, JobError } from './utils/jobs';
 import './App.css';
 
-const PARSE_TIMEOUT_MS = 130000;
+const PARSE_TIMEOUT_MS = 10 * 60 * 1000;
 
 export default function App() {
   const [loading, setLoading] = useState(true);
@@ -237,47 +238,27 @@ export default function App() {
     setParseError(null);
     setParsedMarkSchemeText(null);
     try {
-      const timeoutId = setTimeout(() => controller.abort(), PARSE_TIMEOUT_MS);
-      const res = await fetch('/api/parse-mark-scheme', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          markSchemePdf: info.data,
-          aiProvider,
-          hackClubApiKey: aiProvider === 'hackclub' ? hackClubApiKey : undefined,
-          model: parsingModel || undefined,
-        }),
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-      if (res.ok) {
-        const data = await res.json();
-        setParsedMarkSchemeText(data.text);
-        setParseError(null);
-        track('mark_scheme_parsed', { provider: aiProvider });
-      } else {
-        const text = await res.text();
-        let msg = 'Failed to parse mark scheme';
-        try {
-          const err = JSON.parse(text);
-          msg = err.error || msg;
-        } catch {
-          // Non-JSON error body (e.g. "Bad Gateway" from the Vite proxy when the
-          // backend is down or restarting) — surface something actionable.
-          msg = `Couldn't reach the app server (HTTP ${res.status}). It may be restarting — try again in a moment.`;
-        }
-        setParseError(msg);
-        console.error('Failed to parse mark scheme:', msg);
-      }
+      const data = await runJob<{ text: string }>('parse', {
+        markSchemePdf: info.data,
+        aiProvider,
+        hackClubApiKey: aiProvider === 'hackclub' ? hackClubApiKey : undefined,
+        model: parsingModel || undefined,
+      }, { signal: controller.signal, timeoutMs: PARSE_TIMEOUT_MS });
+      setParsedMarkSchemeText(data.text);
+      setParseError(null);
+      track('mark_scheme_parsed', { provider: aiProvider });
     } catch (err: any) {
       if (err.name === 'AbortError') {
-        setParseError('Mark scheme parsing timed out');
+        // Aborted because a newer parse started or the paper changed; not an error.
+      } else if (err instanceof JobError) {
+        setParseError(err.message);
+        console.error('Failed to parse mark scheme:', err.message);
       } else {
         setParseError('Failed to parse mark scheme');
         console.error('Failed to parse mark scheme:', err);
       }
     } finally {
-      setParsingMarkScheme(false);
+      if (parseAbortRef.current === controller) setParsingMarkScheme(false);
     }
   }, [aiProvider, hackClubApiKey, parsingModel]);
 
@@ -434,26 +415,17 @@ export default function App() {
       setMarkError(null);
       track('mark_requested', { provider: aiProvider });
       try {
-        const res = await fetch('/api/mark', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            image: imageBase64,
-            pageText,
-            textBoxesText,
-            questionContext,
-            parsedMarkSchemeText,
-            aiProvider,
-            hackClubApiKey: aiProvider === 'hackclub' ? hackClubApiKey : undefined,
-            markingModel: markingModel || undefined,
-            enableReasoning: aiProvider === 'hackclub' ? enableReasoning : undefined,
-          }),
+        const result = await runJob<MarkResult>('mark', {
+          image: imageBase64,
+          pageText,
+          textBoxesText,
+          questionContext,
+          parsedMarkSchemeText,
+          aiProvider,
+          hackClubApiKey: aiProvider === 'hackclub' ? hackClubApiKey : undefined,
+          markingModel: markingModel || undefined,
+          enableReasoning: aiProvider === 'hackclub' ? enableReasoning : undefined,
         });
-        if (!res.ok) {
-          const err = await res.json();
-          throw new Error(err.error || 'Marking failed');
-        }
-        const result: MarkResult = await res.json();
         const record: MarkRecord = { pageNumber: currentPage, result, timestamp: Date.now() };
         setMarks(prev => [...prev.filter(m => m.pageNumber !== currentPage), record]);
         track('mark_completed', { provider: aiProvider });

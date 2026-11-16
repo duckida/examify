@@ -4,7 +4,10 @@ import cors from 'cors';
 import path from 'path';
 import fs from 'fs';
 import { createOpenRouter } from '@openrouter/ai-sdk-provider';
+import { google } from '@ai-sdk/google';
 import { generateText } from 'ai';
+import sharp from 'sharp';
+import { randomUUID } from 'crypto';
 import { pdf } from 'pdf-to-img';
 
 const app = express();
@@ -61,35 +64,129 @@ app.post('/api/render-page', async (req, res) => {
   }
 });
 
+
 const HACKCLUB_MODEL = 'deepseek/deepseek-v4.1-flash';
 const HACKCLUB_PARSING_MODEL = 'google/gemini-3.5-flash-lite';
+const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-flash-lite-latest';
 const BYLD_BASE_URL = process.env.BYLD_BASE_URL || 'https://byld.cc/v1';
 const BYLD_MODEL = process.env.BYLD_MODEL || 'deepseek-v4.1';
-const REASONING_EFFORTS = ['xhigh', 'high', 'medium', 'low', 'minimal', 'none'] as const;
-type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
-const BYLD_REASONING_EFFORT: ReasoningEffort = REASONING_EFFORTS.includes(
-  (process.env.BYLD_REASONING_EFFORT || '') as ReasoningEffort,
-)
-  ? (process.env.BYLD_REASONING_EFFORT as ReasoningEffort)
-  : 'low';
 const MAX_RETRIES = 3;
 const MAX_PARSE_PAGES = 50;
 
-function getModel(provider?: string, hackClubApiKey?: string, modelName?: string, purpose?: 'marking' | 'parsing') {
-  if (provider === 'hackclub' && hackClubApiKey) {
-    const hackclub = createOpenRouter({
-      apiKey: hackClubApiKey,
-      baseUrl: 'https://ai.hackclub.com/proxy/v1',
-    });
-    const defaultModel = purpose === 'parsing' ? HACKCLUB_PARSING_MODEL : HACKCLUB_MODEL;
-    return hackclub(modelName || process.env.LLM_MODEL || defaultModel);
-  }
-  const byld = createOpenRouter({
-    apiKey: process.env.BYLD_API_KEY,
-    baseUrl: BYLD_BASE_URL,
-  });
-  return byld(process.env.LLM_MODEL || BYLD_MODEL);
+function pickOption<T extends string>(value: string | undefined, allowed: readonly T[], fallback: T): T {
+  return allowed.includes(value as T) ? (value as T) : fallback;
 }
+const BYLD_REASONING_EFFORT = pickOption(
+  process.env.BYLD_REASONING_EFFORT,
+  ['xhigh', 'high', 'medium', 'low', 'minimal', 'none'] as const,
+  'low',
+);
+const GEMINI_THINKING_LEVEL = pickOption(
+  process.env.GEMINI_THINKING_LEVEL,
+  ['minimal', 'low', 'medium', 'high'] as const,
+  'low',
+);
+
+type Kind = 'mark' | 'parse';
+type Model = Parameters<typeof generateText>[0]['model'];
+
+// Per-attempt AI timeouts. Requests no longer pass through the proxy's ~30s
+// limit (they run as polled jobs), so these can be generous. Gemini is the
+// primary free provider, so it gets a shorter leash before Byld takes over.
+const TIMEOUTS_MS: Record<'gemini' | 'byld' | 'hackclub', Record<Kind, number>> = {
+  gemini: { parse: 120_000, mark: 90_000 },
+  byld: { parse: 240_000, mark: 180_000 },
+  hackclub: { parse: 240_000, mark: 180_000 },
+};
+
+class HttpError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+interface Provider {
+  name: 'gemini' | 'byld' | 'hackclub';
+  model: Model;
+  pdfAsFile: boolean;
+  shrinkImages: boolean;
+  providerOptions: (kind: Kind, enableReasoning?: boolean) => Record<string, any> | undefined;
+}
+
+function buildProviders(opts: {
+  aiProvider?: string;
+  hackClubApiKey?: string;
+  modelName?: string;
+  kind: Kind;
+}): Provider[] {
+  const { aiProvider, hackClubApiKey, modelName, kind } = opts;
+
+  if (aiProvider === 'hackclub') {
+    if (!hackClubApiKey) throw new HttpError(400, 'Hack Club AI API key required.');
+    const hackclub = createOpenRouter({ apiKey: hackClubApiKey, baseUrl: 'https://ai.hackclub.com/proxy/v1' });
+    const defaultModel = kind === 'parse' ? HACKCLUB_PARSING_MODEL : HACKCLUB_MODEL;
+    return [{
+      name: 'hackclub',
+      model: hackclub(modelName || process.env.LLM_MODEL || defaultModel),
+      pdfAsFile: true,
+      shrinkImages: false,
+      providerOptions: (k, enableReasoning) =>
+        k === 'mark'
+          ? { openrouter: { reasoning: { enabled: enableReasoning !== false, effort: 'medium' } } }
+          : undefined,
+    }];
+  }
+
+  const providers: Provider[] = [];
+  if (process.env.GOOGLE_GENERATIVE_AI_API_KEY) {
+    providers.push({
+      name: 'gemini',
+      model: google(GEMINI_MODEL),
+      pdfAsFile: true,
+      shrinkImages: false,
+      providerOptions: (k, enableReasoning) =>
+        k === 'mark'
+          ? { google: { thinkingConfig: { thinkingLevel: enableReasoning === false ? 'minimal' : GEMINI_THINKING_LEVEL } } }
+          : undefined,
+    });
+  }
+  if (process.env.BYLD_API_KEY) {
+    const byld = createOpenRouter({ apiKey: process.env.BYLD_API_KEY, baseUrl: BYLD_BASE_URL });
+    providers.push({
+      name: 'byld',
+      model: byld(process.env.LLM_MODEL || BYLD_MODEL),
+      pdfAsFile: false,
+      shrinkImages: true,
+      providerOptions: (k, enableReasoning) => ({
+        openrouter: {
+          reasoning: { enabled: k === 'mark' ? enableReasoning !== false : true, effort: BYLD_REASONING_EFFORT },
+        },
+      }),
+    });
+  }
+  if (providers.length === 0) {
+    throw new HttpError(500, 'No AI API key configured on the server. Select "Free endpoint" or provide a Hack Club AI API key.');
+  }
+  return providers;
+}
+
+async function toDataUrl(pngBase64: string, shrink: { maxWidth: number; quality: number } | null): Promise<string> {
+  if (shrink) {
+    try {
+      const jpeg = await sharp(Buffer.from(pngBase64, 'base64'))
+        .resize({ width: shrink.maxWidth, withoutEnlargement: true })
+        .jpeg({ quality: shrink.quality })
+        .toBuffer();
+      return `data:image/jpeg;base64,${jpeg.toString('base64')}`;
+    } catch (error) {
+      console.warn('Image shrink failed, sending original:', error);
+    }
+  }
+  return `data:image/png;base64,${pngBase64}`;
+}
+
+const MARK_IMAGE_SHRINK = { maxWidth: 1400, quality: 78 };
+const PARSE_PAGE_SHRINK = { maxWidth: 1000, quality: 70 };
 
 async function renderPdfPagesToImages(pdfBase64: string): Promise<string[]> {
   const doc = await pdf(`data:application/pdf;base64,${pdfBase64}`, { scale: 1.5 });
@@ -101,7 +198,7 @@ async function renderPdfPagesToImages(pdfBase64: string): Promise<string[]> {
     const images: string[] = [];
     for (let page = 1; page <= pageCount; page++) {
       const buffer = await doc.getPage(page);
-      images.push(buffer.toString('base64'));
+      images.push(await toDataUrl(buffer.toString('base64'), PARSE_PAGE_SHRINK));
     }
     return images;
   } finally {
@@ -161,7 +258,7 @@ async function generateJsonWithRetry<T>(
   let lastError: Error | undefined;
   for (let attempt = 0; attempt < retries; attempt++) {
     try {
-      const result = await generateTextWithRetry(params);
+      const result = await generateTextWithRetry(params, retries);
       const text = result.text.trim();
       const parsed = parse(text);
       if (parsed !== null) return parsed;
@@ -190,141 +287,80 @@ function extractJson(text: string): any | null {
   }
 }
 
-app.post('/api/parse-mark-scheme', async (req, res) => {
-  try {
-    const { markSchemePdf, aiProvider, hackClubApiKey, model } = req.body;
-    if (typeof markSchemePdf !== 'string' || markSchemePdf.length < 100) {
-      res.status(400).json({ error: 'Invalid mark scheme data' });
-      return;
-    }
-
-    const usingHackClub = aiProvider === 'hackclub' && hackClubApiKey;
-    if (aiProvider === 'hackclub' && !hackClubApiKey) {
-      res.status(400).json({ error: 'Hack Club AI API key required.' });
-      return;
-    }
-    if (!usingHackClub && !process.env.BYLD_API_KEY) {
-      res.status(500).json({ error: 'No AI API key configured on the server.' });
-      return;
-    }
-
+// Try each provider in order, each with its own timeout. The last provider's
+// error is the one surfaced. Retries are trimmed for providers that have a
+// fallback behind them so a struggling primary doesn't burn the whole budget.
+async function runWithFallback<T>(
+  providers: Provider[],
+  kind: Kind,
+  attempt: (provider: Provider, signal: AbortSignal, retries: number) => Promise<T>,
+): Promise<T> {
+  let lastError: unknown;
+  for (let i = 0; i < providers.length; i++) {
+    const provider = providers[i];
+    const hasFallback = i < providers.length - 1;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 120000);
-
-    const llmModel = getModel(aiProvider, hackClubApiKey, model, 'parsing');
-
-    const pdfContent: any[] = usingHackClub
-      ? [{ type: 'file' as const, data: Buffer.from(markSchemePdf, 'base64'), mediaType: 'application/pdf' }]
-      : (await renderPdfPagesToImages(markSchemePdf)).map(
-          (image) => ({ type: 'image' as const, image: `data:image/png;base64,${image}` }),
-        );
-
-    const result = await generateTextWithRetry({
-      model: llmModel,
-      messages: [
-        {
-          role: 'system' as const,
-          content: 'You are a PDF text extraction assistant. Extract ALL text from the provided PDF document. Return only the raw extracted text without any commentary, formatting, or JSON wrapper. Preserve the original content as faithfully as possible.',
-        },
-        {
-          role: 'user',
-          content: [
-            ...pdfContent,
-            { type: 'text' as const, text: usingHackClub ? 'Extract all text from this mark scheme PDF.' : 'Extract all text from these mark scheme page images, in order.' },
-          ],
-        },
-      ],
-      maxOutputTokens: 16000,
-      abortSignal: controller.signal,
-      ...(usingHackClub
-        ? {}
-        : {
-            providerOptions: {
-              openrouter: {
-                reasoning: { enabled: true, effort: BYLD_REASONING_EFFORT },
-              },
-            },
-          }),
-    });
-
-    clearTimeout(timeout);
-    res.json({ text: result.text.trim() });
-  } catch (error: any) {
-    const statusCode = typeof error?.statusCode === 'number' ? error.statusCode : undefined;
-    console.error(`Mark scheme parsing error${statusCode ? ` (HTTP ${statusCode})` : ''}:`, error);
-    if (error.name === 'AbortError') {
-      res.status(500).json({ error: 'Mark scheme parsing timed out' });
-      return;
-    }
-    let message: string;
-    if (statusCode === 429) {
-      message = 'AI service rate limit reached (429). Wait a moment, then try again.';
-    } else if (statusCode && statusCode >= 500) {
-      message = `The AI service returned HTTP ${statusCode} (${error.message || 'error'}). This is usually temporary — please try again.`;
-    } else {
-      const detail = upstreamDetail(error);
-      message = detail
-        ? `AI service rejected the request${statusCode ? ` (HTTP ${statusCode})` : ''}: ${detail}`
-        : (error.message || 'Failed to parse mark scheme');
-    }
-    res.status(500).json({ error: message, statusCode });
-  }
-});
-
-app.post('/api/mark', async (req, res) => {
-  try {
-    const { image, pageText, textBoxesText, parsedMarkSchemeText, questionContext, aiProvider, hackClubApiKey, markingModel, enableReasoning } = req.body;
-    if (typeof image !== 'string' || image.length < 100) {
-      res.status(400).json({ error: 'Invalid image data' });
-      return;
-    }
-
-    const usingHackClub = aiProvider === 'hackclub' && hackClubApiKey;
-    if (aiProvider === 'hackclub' && !hackClubApiKey) {
-      res.status(400).json({ error: 'Hack Club AI API key required.' });
-      return;
-    }
-    if (!usingHackClub && !process.env.BYLD_API_KEY) {
-      res.status(500).json({ error: 'No AI API key configured on the server. Select "Free endpoint" or provide a Hack Club AI API key.' });
-      return;
-    }
-
-    const userContent: any[] = [];
-
-    if (questionContext) {
-      userContent.push({ type: 'text' as const, text: `Question context: ${questionContext}` });
-    }
-
-    if (pageText) {
-      userContent.push({ type: 'text' as const, text: `Exam paper text (extracted from PDF):\n${pageText}` });
-    }
-
-    if (textBoxesText) {
-      userContent.push({ type: 'text' as const, text: `Student's answer (typed in text boxes overlaid on the page):\n${textBoxesText}` });
-    }
-
-    userContent.push(
-      { type: 'text' as const, text: 'Here is the student\'s answer page as an image (including any annotations):' },
-      { type: 'image' as const, image: `data:image/png;base64,${image}` },
-    );
-
-    if (parsedMarkSchemeText) {
-      userContent.push(
-        { type: 'text' as const, text: `Mark scheme:\n${parsedMarkSchemeText}` },
+    const timer = setTimeout(() => controller.abort(), TIMEOUTS_MS[provider.name][kind]);
+    try {
+      return await attempt(provider, controller.signal, hasFallback ? 2 : MAX_RETRIES);
+    } catch (error) {
+      lastError = error;
+      console.error(
+        `[${kind}] ${provider.name} failed${hasFallback ? `, falling back to ${providers[i + 1].name}` : ''}:`,
+        describeError(error),
       );
+      if (!hasFallback) throw error;
+    } finally {
+      clearTimeout(timer);
     }
+  }
+  throw lastError;
+}
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 60000);
+type Executor = () => Promise<any>;
 
-    const model = getModel(aiProvider, hackClubApiKey, markingModel, 'marking');
+function prepareParse(body: any): Executor {
+  const { markSchemePdf, aiProvider, hackClubApiKey, model } = body ?? {};
+  if (typeof markSchemePdf !== 'string' || markSchemePdf.length < 100) {
+    throw new HttpError(400, 'Invalid mark scheme data');
+  }
+  const providers = buildProviders({ aiProvider, hackClubApiKey, modelName: model, kind: 'parse' });
 
-    const parsed = await generateJsonWithRetry({
-      model,
-      messages: [
-        {
-          role: 'system' as const,
-          content: `You are an expert examiner marking student answers against official mark schemes.
+  return async () => {
+    let pageImages: Promise<string[]> | undefined;
+    const result = await runWithFallback(providers, 'parse', async (provider, signal, retries) => {
+      let pdfContent: any[];
+      if (provider.pdfAsFile) {
+        pdfContent = [{ type: 'file' as const, data: Buffer.from(markSchemePdf, 'base64'), mediaType: 'application/pdf' }];
+      } else {
+        pageImages ??= renderPdfPagesToImages(markSchemePdf);
+        pdfContent = (await pageImages).map((image) => ({ type: 'image' as const, image }));
+      }
+      return generateTextWithRetry({
+        model: provider.model,
+        messages: [
+          {
+            role: 'system' as const,
+            content: 'You are a PDF text extraction assistant. Extract ALL text from the provided PDF document. Return only the raw extracted text without any commentary, formatting, or JSON wrapper. Preserve the original content as faithfully as possible.',
+          },
+          {
+            role: 'user',
+            content: [
+              ...pdfContent,
+              { type: 'text' as const, text: provider.pdfAsFile ? 'Extract all text from this mark scheme PDF.' : 'Extract all text from these mark scheme page images, in order.' },
+            ],
+          },
+        ],
+        maxOutputTokens: 16000,
+        abortSignal: signal,
+        providerOptions: provider.providerOptions('parse'),
+      }, retries);
+    });
+    return { text: result.text.trim() };
+  };
+}
+
+const MARK_SYSTEM_PROMPT = `You are an expert examiner marking student answers against official mark schemes.
 The student wrote their answers in text boxes overlaid on the exam paper page. The text from those text boxes is provided below. Treat this text as the student's official answer.
 The page image also shows these text boxes rendered visually. Use both the text and the image to assess the answer.
 The mark scheme text is provided directly. Use it to assess the student's answer against each criterion.
@@ -333,40 +369,173 @@ Return JSON only. Use markdown for formatting in the text fields.
 - totalMarks (number): total marks available
 - feedback (string): detailed feedback using markdown. Use bullet lists (-) and bold (**) to highlight what the student got right and what they missed, referencing specific mark scheme criteria. Keep it scannable.
 - breakdown: array of { criterion: string, awarded: boolean, marks: number }
-- howToGainMarks (string): markdown-formatted guidance. Use bullet lists (-) with bold (**) for emphasis. For each mark not awarded, state the mark scheme point/definition needed and what the student should add or change to earn it. Be specific and actionable. If the student got full marks, set this to an empty string.`,
-        },
-        { role: 'user', content: userContent },
-      ],
-      maxOutputTokens: 2000,
-      abortSignal: controller.signal,
-      ...(usingHackClub
-        ? {
-            providerOptions: {
-              openrouter: {
-                reasoning: { enabled: enableReasoning !== false, effort: 'medium' },
-              },
-            },
-          }
-        : {
-            providerOptions: {
-              openrouter: {
-                reasoning: { enabled: enableReasoning !== false, effort: BYLD_REASONING_EFFORT },
-              },
-            },
-          }),
-    }, extractJson);
+- howToGainMarks (string): markdown-formatted guidance. Use bullet lists (-) with bold (**) for emphasis. For each mark not awarded, state the mark scheme point/definition needed and what the student should add or change to earn it. Be specific and actionable. If the student got full marks, set this to an empty string.`;
 
-    clearTimeout(timeout);
+function prepareMark(body: any): Executor {
+  const { image, pageText, textBoxesText, parsedMarkSchemeText, questionContext, aiProvider, hackClubApiKey, markingModel, enableReasoning } = body ?? {};
+  if (typeof image !== 'string' || image.length < 100) {
+    throw new HttpError(400, 'Invalid image data');
+  }
+  const providers = buildProviders({ aiProvider, hackClubApiKey, modelName: markingModel, kind: 'mark' });
 
-    res.json(parsed);
-  } catch (error: any) {
+  return async () => {
+    const imageUrls = new Map<boolean, Promise<string>>();
+    const imageFor = (shrink: boolean) => {
+      if (!imageUrls.has(shrink)) imageUrls.set(shrink, toDataUrl(image, shrink ? MARK_IMAGE_SHRINK : null));
+      return imageUrls.get(shrink)!;
+    };
+
+    return runWithFallback(providers, 'mark', async (provider, signal, retries) => {
+      const userContent: any[] = [];
+      if (questionContext) {
+        userContent.push({ type: 'text' as const, text: `Question context: ${questionContext}` });
+      }
+      if (pageText) {
+        userContent.push({ type: 'text' as const, text: `Exam paper text (extracted from PDF):\n${pageText}` });
+      }
+      if (textBoxesText) {
+        userContent.push({ type: 'text' as const, text: `Student's answer (typed in text boxes overlaid on the page):\n${textBoxesText}` });
+      }
+      userContent.push(
+        { type: 'text' as const, text: 'Here is the student\'s answer page as an image (including any annotations):' },
+        { type: 'image' as const, image: await imageFor(provider.shrinkImages) },
+      );
+      if (parsedMarkSchemeText) {
+        userContent.push({ type: 'text' as const, text: `Mark scheme:\n${parsedMarkSchemeText}` });
+      }
+
+      return generateJsonWithRetry({
+        model: provider.model,
+        messages: [
+          { role: 'system' as const, content: MARK_SYSTEM_PROMPT },
+          { role: 'user', content: userContent },
+        ],
+        maxOutputTokens: 2000,
+        abortSignal: signal,
+        providerOptions: provider.providerOptions('mark', enableReasoning),
+      }, extractJson, retries);
+    });
+  };
+}
+
+interface ErrorResponse {
+  status: number;
+  body: { error: string; statusCode?: number; raw?: string };
+}
+
+function formatError(error: any, kind: Kind): ErrorResponse {
+  if (error instanceof HttpError) return { status: error.status, body: { error: error.message } };
+  const statusCode = typeof error?.statusCode === 'number' ? error.statusCode : undefined;
+
+  if (kind === 'mark') {
     console.error('Marking error:', error);
     if (error.raw) {
-      res.status(500).json({ error: 'LLM response did not contain valid JSON after retries', raw: error.raw });
-      return;
+      return { status: 500, body: { error: 'LLM response did not contain valid JSON after retries', raw: error.raw } };
     }
     const message = error.name === 'AbortError' ? 'AI marking timed out' : (error.message || 'Failed to mark');
-    res.status(500).json({ error: message });
+    return { status: 500, body: { error: message } };
+  }
+
+  console.error(`Mark scheme parsing error${statusCode ? ` (HTTP ${statusCode})` : ''}:`, error);
+  if (error.name === 'AbortError') {
+    return { status: 500, body: { error: 'Mark scheme parsing timed out' } };
+  }
+  let message: string;
+  if (statusCode === 429) {
+    message = 'AI service rate limit reached (429). Wait a moment, then try again.';
+  } else if (statusCode && statusCode >= 500) {
+    message = `The AI service returned HTTP ${statusCode} (${error.message || 'error'}). This is usually temporary — please try again.`;
+  } else {
+    const detail = upstreamDetail(error);
+    message = detail
+      ? `AI service rejected the request${statusCode ? ` (HTTP ${statusCode})` : ''}: ${detail}`
+      : (error.message || 'Failed to parse mark scheme');
+  }
+  return { status: 500, body: { error: message, statusCode } };
+}
+
+const prepare: Record<Kind, (body: any) => Executor> = { mark: prepareMark, parse: prepareParse };
+
+// Synchronous endpoints, kept for direct API use. The app itself uses /api/jobs
+// so no request stays open long enough to hit the reverse proxy's timeout.
+function syncRoute(kind: Kind): express.RequestHandler {
+  return async (req, res) => {
+    try {
+      res.json(await prepare[kind](req.body)());
+    } catch (error: any) {
+      const { status, body } = formatError(error, kind);
+      res.status(status).json(body);
+    }
+  };
+}
+app.post('/api/parse-mark-scheme', syncRoute('parse'));
+app.post('/api/mark', syncRoute('mark'));
+
+interface Job {
+  status: 'running' | 'done' | 'error';
+  createdAt: number;
+  result?: unknown;
+  failure?: ErrorResponse;
+}
+const jobs = new Map<string, Job>();
+const JOB_TTL_MS = 15 * 60 * 1000;
+const MAX_JOBS = 500;
+
+setInterval(() => {
+  const cutoff = Date.now() - JOB_TTL_MS;
+  for (const [id, job] of jobs) {
+    if (job.createdAt < cutoff) jobs.delete(id);
+  }
+}, 60_000).unref();
+
+app.post('/api/jobs/:kind', (req, res) => {
+  const kind = req.params.kind as Kind;
+  if (kind !== 'mark' && kind !== 'parse') {
+    res.status(404).json({ error: 'Unknown job type' });
+    return;
+  }
+  if (jobs.size >= MAX_JOBS) {
+    res.status(503).json({ error: 'Server is busy, please try again shortly.' });
+    return;
+  }
+
+  let execute: Executor;
+  try {
+    execute = prepare[kind](req.body);
+  } catch (error: any) {
+    const { status, body } = formatError(error, kind);
+    res.status(status).json(body);
+    return;
+  }
+
+  const id = randomUUID();
+  const job: Job = { status: 'running', createdAt: Date.now() };
+  jobs.set(id, job);
+  execute().then(
+    (result) => {
+      job.status = 'done';
+      job.result = result;
+    },
+    (error) => {
+      job.status = 'error';
+      job.failure = formatError(error, kind);
+    },
+  );
+  res.status(202).json({ jobId: id });
+});
+
+app.get('/api/jobs/:id', (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (!job) {
+    res.status(404).json({ error: 'Job not found or expired. Please try again.' });
+    return;
+  }
+  if (job.status === 'running') {
+    res.json({ status: 'running' });
+  } else if (job.status === 'done') {
+    res.json({ status: 'done', result: job.result });
+  } else {
+    res.json({ status: 'error', ...job.failure!.body });
   }
 });
 
