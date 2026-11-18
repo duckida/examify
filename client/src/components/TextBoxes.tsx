@@ -158,7 +158,7 @@ export default function TextBoxes({
                   color: box.color,
                   padding: 2,
                   outline: 'none',
-                  fontFamily: "'Patrick Hand', cursive",
+                  fontFamily: "'Shantell Sans', cursive",
                   lineHeight: 1.4,
                 }}
               />

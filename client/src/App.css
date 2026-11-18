@@ -879,6 +879,9 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+  /* Let the box grow to its full content height so the sticky mark-scheme
+     control stays pinned for the entire list of pages. */
+  flex-shrink: 0;
 }
 
 .mark-scheme-tab {

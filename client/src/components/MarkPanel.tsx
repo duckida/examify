@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, forwardRef, useImperativeHandle } from 'react';
+import { useState, useCallback, useEffect, useLayoutEffect, useRef, forwardRef, useImperativeHandle } from 'react';
 import type { MarkResult, MarkRecord, PDFInfo, DrawingPath, TextBoxData } from '../types';
 import Markdown from 'react-markdown';
 import ScoreSection from './ScoreSection';
@@ -46,6 +46,8 @@ const MarkPanel = forwardRef<MarkPanelHandle, Props>(function MarkPanel({
   const [context, setContext] = useState('');
   const [capturing, setCapturing] = useState(false);
   const [captureError, setCaptureError] = useState<string | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const savedScrollTopRef = useRef(0);
 
   const captureAndMark = useCallback(async () => {
     if (!pdfData) return;
@@ -147,6 +149,19 @@ const MarkPanel = forwardRef<MarkPanelHandle, Props>(function MarkPanel({
     if (showMarkScheme) setViewerMounted(true);
   }, [showMarkScheme]);
 
+  const toggleMarkScheme = useCallback(() => {
+    // Hiding shrinks the panel and the browser clamps its scroll position, so
+    // remember where we were and put it back when the pages are shown again.
+    if (showMarkScheme) savedScrollTopRef.current = panelRef.current?.scrollTop ?? 0;
+    onShowMarkSchemeChange(!showMarkScheme);
+  }, [showMarkScheme, onShowMarkSchemeChange]);
+
+  useLayoutEffect(() => {
+    if (showMarkScheme && panelRef.current) {
+      panelRef.current.scrollTop = savedScrollTopRef.current;
+    }
+  }, [showMarkScheme]);
+
   const isLoading = marking || capturing || parsingMarkScheme;
 
   useImperativeHandle(ref, () => ({
@@ -157,7 +172,7 @@ const MarkPanel = forwardRef<MarkPanelHandle, Props>(function MarkPanel({
   }), [captureAndMark, isLoading, pdfData]);
 
   return (
-    <div className="mark-panel">
+    <div className="mark-panel" ref={panelRef}>
       <div className="mark-tabs" role="tablist" aria-label="Marking panel">
         <button
           type="button"
@@ -308,7 +323,7 @@ const MarkPanel = forwardRef<MarkPanelHandle, Props>(function MarkPanel({
                 <button
                   type="button"
                   className={`btn-ms-toggle ${showMarkScheme ? 'active' : ''}`}
-                  onClick={() => onShowMarkSchemeChange(!showMarkScheme)}
+                  onClick={toggleMarkScheme}
                   aria-expanded={showMarkScheme}
                   title="Show/hide mark scheme (M)"
                 >
