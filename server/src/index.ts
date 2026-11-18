@@ -68,19 +68,12 @@ app.post('/api/render-page', async (req, res) => {
 const HACKCLUB_MODEL = 'deepseek/deepseek-v4.1-flash';
 const HACKCLUB_PARSING_MODEL = 'google/gemini-3.5-flash-lite';
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-flash-lite-latest';
-const BYLD_BASE_URL = process.env.BYLD_BASE_URL || 'https://byld.cc/v1';
-const BYLD_MODEL = process.env.BYLD_MODEL || 'deepseek-v4.1';
 const MAX_RETRIES = 3;
 const MAX_PARSE_PAGES = 50;
 
 function pickOption<T extends string>(value: string | undefined, allowed: readonly T[], fallback: T): T {
   return allowed.includes(value as T) ? (value as T) : fallback;
 }
-const BYLD_REASONING_EFFORT = pickOption(
-  process.env.BYLD_REASONING_EFFORT,
-  ['xhigh', 'high', 'medium', 'low', 'minimal', 'none'] as const,
-  'low',
-);
 const GEMINI_THINKING_LEVEL = pickOption(
   process.env.GEMINI_THINKING_LEVEL,
   ['minimal', 'low', 'medium', 'high'] as const,
@@ -91,11 +84,9 @@ type Kind = 'mark' | 'parse';
 type Model = Parameters<typeof generateText>[0]['model'];
 
 // Per-attempt AI timeouts. Requests no longer pass through the proxy's ~30s
-// limit (they run as polled jobs), so these can be generous. Gemini is the
-// primary free provider, so it gets a shorter leash before Byld takes over.
-const TIMEOUTS_MS: Record<'gemini' | 'byld' | 'hackclub', Record<Kind, number>> = {
+// limit (they run as polled jobs), so these can be generous.
+const TIMEOUTS_MS: Record<'gemini' | 'hackclub', Record<Kind, number>> = {
   gemini: { parse: 120_000, mark: 90_000 },
-  byld: { parse: 240_000, mark: 180_000 },
   hackclub: { parse: 240_000, mark: 180_000 },
 };
 
@@ -106,7 +97,7 @@ class HttpError extends Error {
 }
 
 interface Provider {
-  name: 'gemini' | 'byld' | 'hackclub';
+  name: 'gemini' | 'hackclub';
   model: Model;
   pdfAsFile: boolean;
   shrinkImages: boolean;
@@ -150,22 +141,8 @@ function buildProviders(opts: {
           : undefined,
     });
   }
-  if (process.env.BYLD_API_KEY) {
-    const byld = createOpenRouter({ apiKey: process.env.BYLD_API_KEY, baseUrl: BYLD_BASE_URL });
-    providers.push({
-      name: 'byld',
-      model: byld(process.env.LLM_MODEL || BYLD_MODEL),
-      pdfAsFile: false,
-      shrinkImages: true,
-      providerOptions: (k, enableReasoning) => ({
-        openrouter: {
-          reasoning: { enabled: k === 'mark' ? enableReasoning !== false : true, effort: BYLD_REASONING_EFFORT },
-        },
-      }),
-    });
-  }
   if (providers.length === 0) {
-    throw new HttpError(500, 'No AI API key configured on the server. Select "Free endpoint" or provide a Hack Club AI API key.');
+    throw new HttpError(500, 'No AI API key configured on the server. Set GOOGLE_GENERATIVE_AI_API_KEY for the Free endpoint, or provide a Hack Club AI API key.');
   }
   return providers;
 }

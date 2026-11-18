@@ -889,6 +889,17 @@
   margin-top: 0;
 }
 
+/* Keep the show/hide mark scheme control visible while scrolling its pages */
+.ms-scheme-controls {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--color-bg);
+  /* Cancel the panel padding/gap so the layout is unchanged when not stuck. */
+  padding: 16px 0 8px;
+  margin: -16px 0 -8px;
+}
+
 .btn-ms-toggle {
   display: flex;
   align-items: center;
@@ -1361,6 +1372,35 @@
   font-size: 11px;
   color: var(--color-text-secondary);
   margin-top: 4px;
+}
+
+/* Keyboard shortcut reference in the settings dropdown */
+.shortcuts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 12px 8px;
+}
+
+.shortcuts-list > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+
+.shortcuts-list kbd {
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  background: var(--color-bg-muted);
+  color: var(--color-text-primary);
+  white-space: nowrap;
 }
 
 /* Score Section */

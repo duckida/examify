@@ -249,11 +249,6 @@ export default function DrawingCanvas({
     currentPath.current = [];
   }, [color, strokeWidth, width, height, onDrawingsChange]);
 
-  const handleUndo = useCallback(() => {
-    if (drawings.length === 0) return;
-    onDrawingsChange(drawings.slice(0, -1));
-  }, [drawings, onDrawingsChange]);
-
   return (
     <div style={{ position: 'absolute', top: 0, left: 0, width, height }}>
       <canvas
@@ -282,25 +277,6 @@ export default function DrawingCanvas({
           if (enabled) e.preventDefault();
         }}
       />
-      {drawings.length > 0 && enabled && !erasing && (
-        <button
-          onClick={handleUndo}
-          style={{
-            position: 'absolute',
-            bottom: 8,
-            right: 8,
-            background: 'rgba(255,255,255,0.9)',
-            border: '1px solid var(--color-border)',
-            borderRadius: 6,
-            padding: '4px 10px',
-            fontSize: 12,
-            color: 'var(--color-text-secondary)',
-          }}
-          title="Undo last stroke"
-        >
-          Undo
-        </button>
-      )}
     </div>
   );
 }

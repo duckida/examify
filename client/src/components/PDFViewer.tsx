@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import type { PDFInfo, PageAnnotations, MarkResult, MarkRecord, DrawingPath, TextBoxData } from '../types';
 import DrawingCanvas from './DrawingCanvas';
 import TextBoxes from './TextBoxes';
-import MarkPanel from './MarkPanel';
+import MarkPanel, { type MarkPanelHandle } from './MarkPanel';
 import MarkSchemeModal from './MarkSchemeModal';
 
 const pdfjsWorker = (async () => {
@@ -73,11 +73,14 @@ export default function PDFViewer({
   const [zoom, setZoom] = useState(1);
   const [showSettings, setShowSettings] = useState(false);
   const [showMsModal, setShowMsModal] = useState(false);
+  const [markPanelTab, setMarkPanelTab] = useState<'mark' | 'scheme'>('mark');
+  const [showMarkScheme, setShowMarkScheme] = useState(false);
   const [pdfDocVersion, setPdfDocVersion] = useState(0);
   const pageContainerRef = useRef<HTMLDivElement>(null);
   const pdfDocRef = useRef<any>(null);
   const settingsRef = useRef<HTMLDivElement>(null);
   const penOptionsRef = useRef<HTMLDivElement>(null);
+  const markPanelRef = useRef<MarkPanelHandle>(null);
 
   const handleRenameClick = useCallback(() => {
     const next = window.prompt('Rename session / PDF', pdfInfo.filename);
@@ -89,6 +92,11 @@ export default function PDFViewer({
 
   const zoomIn = () => setZoom(z => Math.min(z + ZOOM_STEP, ZOOM_MAX));
   const zoomOut = () => setZoom(z => Math.max(z - ZOOM_STEP, ZOOM_MIN));
+
+  const handleUndo = useCallback(() => {
+    if (annotations.drawings.length === 0) return;
+    onAnnotationsChange({ ...annotations, drawings: annotations.drawings.slice(0, -1) });
+  }, [annotations, onAnnotationsChange]);
 
   // Load PDF document when URL changes
   useEffect(() => {
@@ -197,6 +205,79 @@ export default function PDFViewer({
     }
   }, [currentPage]);
 
+  // Global keyboard shortcuts. Form fields are excluded so normal text-editing
+  // (including the browser's own undo inside a text box) still works.
+  useEffect(() => {
+    const isFormField = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowMsModal(false);
+        setShowSettings(false);
+        setShowPenOptions(false);
+        return;
+      }
+      if (showMsModal || isFormField(e.target)) return;
+
+      const mod = e.metaKey || e.ctrlKey;
+      const key = e.key.toLowerCase();
+
+      if (mod && key === 'z' && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        handleUndo();
+        return;
+      }
+      if (mod && !e.shiftKey && !e.altKey) {
+        if (e.key === '=' || e.key === '+') {
+          e.preventDefault();
+          setZoom(z => Math.min(z + ZOOM_STEP, ZOOM_MAX));
+        } else if (e.key === '-') {
+          e.preventDefault();
+          setZoom(z => Math.max(z - ZOOM_STEP, ZOOM_MIN));
+        } else if (e.key === '0') {
+          e.preventDefault();
+          setZoom(1);
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          markPanelRef.current?.mark();
+        }
+        return;
+      }
+      if (e.altKey) return;
+
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        if (currentPage > 1) onPageChange(currentPage - 1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        if (currentPage < totalPages) onPageChange(currentPage + 1);
+      } else if (key === 'm') {
+        e.preventDefault();
+        setMarkPanelTab('scheme');
+        setShowMarkScheme(true);
+      } else if (key === 'p' || key === 'd') {
+        setToolMode('draw');
+        setShowPenOptions(false);
+      } else if (key === 'e') {
+        setToolMode('erase');
+        setShowPenOptions(false);
+      } else if (key === 't') {
+        setToolMode('text');
+        setShowPenOptions(false);
+      } else if (key === 'v') {
+        setToolMode('select');
+        setShowPenOptions(false);
+      }
+    };
+
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [showMsModal, currentPage, totalPages, onPageChange, handleUndo]);
+
   const handleDrawingChange = useCallback((drawings: DrawingPath[]) => {
     onAnnotationsChange({ ...annotations, drawings });
   }, [annotations, onAnnotationsChange]);
@@ -231,12 +312,12 @@ export default function PDFViewer({
           <div className="toolbar-divider" />
 
           <div className="zoom-controls">
-            <button className="btn-zoom" onClick={zoomOut} title="Zoom out" disabled={zoom <= ZOOM_MIN}>
+            <button className="btn-zoom" onClick={zoomOut} title="Zoom out (Ctrl/Cmd+-)" disabled={zoom <= ZOOM_MIN}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
                 <line x1="5" y1="12" x2="19" y2="12" />
               </svg>
             </button>
-            <button className="btn-zoom" onClick={zoomIn} title="Zoom in" disabled={zoom >= ZOOM_MAX}>
+            <button className="btn-zoom" onClick={zoomIn} title="Zoom in (Ctrl/Cmd+=)" disabled={zoom >= ZOOM_MAX}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
                 <line x1="12" y1="5" x2="12" y2="19" />
                 <line x1="5" y1="12" x2="19" y2="12" />
@@ -250,6 +331,7 @@ export default function PDFViewer({
             className={`btn-page ${currentPage <= 1 ? 'disabled' : ''}`}
             onClick={() => onPageChange(currentPage - 1)}
             disabled={currentPage <= 1}
+            title="Previous page (←)"
           >
             ←
           </button>
@@ -260,6 +342,7 @@ export default function PDFViewer({
             className={`btn-page ${currentPage >= totalPages ? 'disabled' : ''}`}
             onClick={() => onPageChange(currentPage + 1)}
             disabled={currentPage >= totalPages}
+            title="Next page (→)"
           >
             →
           </button>
@@ -274,7 +357,7 @@ export default function PDFViewer({
                   setToolMode('draw');
                   setShowPenOptions(v => (toolMode === 'draw' ? !v : true));
                 }}
-                title="Pen"
+                title="Pen (P or D)"
               >
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                   <path d="M12 19l7-7 3 3-7 7-3-3z" />
@@ -286,7 +369,7 @@ export default function PDFViewer({
               <button
                 className={`btn-tool ${toolMode === 'erase' ? 'active' : ''}`}
                 onClick={() => { setToolMode('erase'); setShowPenOptions(false); }}
-                title="Erase drawing"
+                title="Erase drawing (E)"
               >
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                   <path d="M20 20H7L3 16c-.8-.8-.8-2 0-2.8l9.6-9.6a2 2 0 0 1 2.8 0l5.6 5.6a2 2 0 0 1 0 2.8L13 18" />
@@ -296,7 +379,7 @@ export default function PDFViewer({
               <button
                 className={`btn-tool ${toolMode === 'text' ? 'active' : ''}`}
                 onClick={() => { setToolMode('text'); setShowPenOptions(false); }}
-                title="Add text box"
+                title="Add text box (T)"
               >
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                   <polyline points="4 7 4 4 20 4 20 7" />
@@ -307,7 +390,7 @@ export default function PDFViewer({
               <button
                 className={`btn-tool ${toolMode === 'select' ? 'active' : ''}`}
                 onClick={() => { setToolMode('select'); setShowPenOptions(false); }}
-                title="Select / move"
+                title="Select / move (V)"
               >
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                   <path d="M3 3l7.07 16.97 2.51-7.39 7.39-2.51L3 3z" />
@@ -343,14 +426,9 @@ export default function PDFViewer({
 
           <button
             className="btn-undo"
-            onClick={() => {
-              const lastDrawings = annotations.drawings;
-              if (lastDrawings.length > 0) {
-                onAnnotationsChange({ ...annotations, drawings: lastDrawings.slice(0, -1) });
-              }
-            }}
+            onClick={handleUndo}
             disabled={annotations.drawings.length === 0}
-            title="Undo last stroke"
+            title="Undo last stroke (Ctrl/Cmd+Z)"
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <polyline points="1 4 1 10 7 10" />
@@ -489,6 +567,20 @@ export default function PDFViewer({
                     </div>
                   </>
                 )}
+
+                <div className="settings-divider" />
+
+                <div className="settings-header">Keyboard shortcuts</div>
+                <div className="shortcuts-list">
+                  <div><span>Undo last stroke</span><span><kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>Z</kbd></span></div>
+                  <div><span>Previous / next page</span><span><kbd>←</kbd> / <kbd>→</kbd></span></div>
+                  <div><span>Zoom in / out</span><span><kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>=</kbd> / <kbd>-</kbd></span></div>
+                  <div><span>Reset zoom</span><span><kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>0</kbd></span></div>
+                  <div><span>Pen / Erase / Text / Select</span><span><kbd>P</kbd> / <kbd>E</kbd> / <kbd>T</kbd> / <kbd>V</kbd></span></div>
+                  <div><span>Mark this page</span><span><kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>Enter</kbd></span></div>
+                  <div><span>Show mark scheme</span><span><kbd>M</kbd></span></div>
+                  <div><span>Close popups</span><span><kbd>Esc</kbd></span></div>
+                </div>
               </div>
             )}
           </div>
@@ -547,6 +639,11 @@ export default function PDFViewer({
         </div>
 
         <MarkPanel
+          ref={markPanelRef}
+          activeTab={markPanelTab}
+          onTabChange={setMarkPanelTab}
+          showMarkScheme={showMarkScheme}
+          onShowMarkSchemeChange={setShowMarkScheme}
           onMark={(imageBase64, context) => {
             const textBoxesText = annotations.textBoxes
               .map(b => b.text)
