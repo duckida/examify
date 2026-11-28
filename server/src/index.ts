@@ -68,6 +68,8 @@ app.post('/api/render-page', async (req, res) => {
 const HACKCLUB_MODEL = 'deepseek/deepseek-v4.1-flash';
 const HACKCLUB_PARSING_MODEL = 'google/gemini-3.5-flash-lite';
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-flash-lite-latest';
+const KILO_BASE_URL = 'https://api.kilo.ai/api/gateway';
+const KILO_MODEL = process.env.KILO_MODEL || 'particle-ai/particle-1:free';
 const MAX_RETRIES = 3;
 const MAX_PARSE_PAGES = 50;
 
@@ -81,12 +83,14 @@ const GEMINI_THINKING_LEVEL = pickOption(
 );
 
 type Kind = 'mark' | 'parse';
+type ProviderName = 'gemini' | 'kilo' | 'hackclub';
 type Model = Parameters<typeof generateText>[0]['model'];
 
 // Per-attempt AI timeouts. Requests no longer pass through the proxy's ~30s
 // limit (they run as polled jobs), so these can be generous.
-const TIMEOUTS_MS: Record<'gemini' | 'hackclub', Record<Kind, number>> = {
+const TIMEOUTS_MS: Record<ProviderName, Record<Kind, number>> = {
   gemini: { parse: 120_000, mark: 90_000 },
+  kilo: { parse: 240_000, mark: 180_000 },
   hackclub: { parse: 240_000, mark: 180_000 },
 };
 
@@ -97,7 +101,7 @@ class HttpError extends Error {
 }
 
 interface Provider {
-  name: 'gemini' | 'hackclub';
+  name: ProviderName;
   model: Model;
   pdfAsFile: boolean;
   shrinkImages: boolean;
@@ -141,8 +145,21 @@ function buildProviders(opts: {
           : undefined,
     });
   }
+  if (process.env.KILO_API_KEY) {
+    const kilo = createOpenRouter({ apiKey: process.env.KILO_API_KEY, baseUrl: KILO_BASE_URL });
+    providers.push({
+      name: 'kilo',
+      model: kilo(KILO_MODEL),
+      pdfAsFile: true,
+      shrinkImages: true,
+      providerOptions: (k, enableReasoning) =>
+        k === 'mark'
+          ? { openrouter: { reasoning: { enabled: enableReasoning !== false, effort: 'medium' } } }
+          : undefined,
+    });
+  }
   if (providers.length === 0) {
-    throw new HttpError(500, 'No AI API key configured on the server. Set GOOGLE_GENERATIVE_AI_API_KEY for the Free endpoint, or provide a Hack Club AI API key.');
+    throw new HttpError(500, 'No AI API key configured on the server. Set GOOGLE_GENERATIVE_AI_API_KEY or KILO_API_KEY for the Free endpoint, or provide a Hack Club AI API key.');
   }
   return providers;
 }
