@@ -11,12 +11,17 @@ export interface FeaturedPaper {
 
 const PMT_BASE = 'https://pmt.physicsandmathstutor.com/download';
 
+// PMT stores Physics 2020-2022 files with an uppercase .PDF extension.
+function pdfExt(subject: string, year: number): string {
+  return subject === 'Physics' && year <= 2022 ? 'PDF' : 'pdf';
+}
+
 function qpUrl(subject: string, paper: string, year: number): string {
-  return `${PMT_BASE}/${subject}/GCSE/Past-Papers/AQA/${paper}/QP/June%20${year}%20QP.pdf`;
+  return `${PMT_BASE}/${subject}/GCSE/Past-Papers/AQA/${paper}/QP/June%20${year}%20QP.${pdfExt(subject, year)}`;
 }
 
 function msUrl(subject: string, paper: string, year: number): string {
-  return `${PMT_BASE}/${subject}/GCSE/Past-Papers/AQA/${paper}/MS/June%20${year}%20MS.pdf`;
+  return `${PMT_BASE}/${subject}/GCSE/Past-Papers/AQA/${paper}/MS/June%20${year}%20MS.${pdfExt(subject, year)}`;
 }
 
 export const FEATURED_PAPERS: FeaturedPaper[] = [

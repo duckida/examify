@@ -3,6 +3,8 @@ export interface PDFInfo {
   filename: string;
   url: string;
   data?: string; // base64 of the raw file content (for mark scheme PDFs)
+  /** Set on mark schemes opened from Featured Papers, so the pre-transcribed text can be reused. */
+  featuredPaperId?: string;
 }
 
 export interface DrawingPoint {

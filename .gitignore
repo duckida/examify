@@ -3,4 +3,5 @@ node_modules/
 .DS_Store
 client/dist/
 server/dist/
+server/data/mark-schemes/*.tmp
 *.tsbuildinfo

@@ -3,6 +3,7 @@ export type AnalyticsEvent =
   | 'featured_paper_opened'
   | 'mark_scheme_uploaded'
   | 'mark_scheme_parsed'
+  | 'mark_scheme_cache_hit'
   | 'mark_requested'
   | 'mark_completed'
   | 'mark_failed'

@@ -238,6 +238,31 @@ export default function App() {
     setParseError(null);
     setParsedMarkSchemeText(null);
     try {
+      // Featured Papers have their mark schemes transcribed ahead of time, so
+      // reuse that text instead of sending the PDF through the AI again.
+      if (info.featuredPaperId) {
+        try {
+          const cached = await fetch(
+            `/api/mark-schemes/${encodeURIComponent(info.featuredPaperId)}`,
+            { signal: controller.signal },
+          );
+          if (cached.ok) {
+            const data = await cached.json();
+            if (typeof data?.text === 'string' && data.text.trim()) {
+              setParsedMarkSchemeText(data.text);
+              setParseError(null);
+              track('mark_scheme_cache_hit', { paperId: info.featuredPaperId, model: data.model });
+              return;
+            }
+          } else if (cached.status !== 404) {
+            console.warn(`Mark scheme cache lookup failed (HTTP ${cached.status}); falling back to AI parse.`);
+          }
+        } catch (err: any) {
+          if (err.name === 'AbortError') throw err;
+          console.warn('Mark scheme cache lookup failed; falling back to AI parse:', err);
+        }
+      }
+
       const data = await runJob<{ text: string }>('parse', {
         markSchemePdf: info.data,
         aiProvider,

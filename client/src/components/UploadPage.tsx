@@ -161,7 +161,7 @@ export default function UploadPage({ onUploadComplete, onMarkSchemeUpload, onRes
         const msBase64 = arrayBufferToBase64(msBuffer);
         const msPages = await getPDFPageCountFromBuffer(msBuffer);
         const msFilename = `${paper.examBoard} ${paper.subject} ${paper.year} ${paper.paper} MS.pdf`;
-        onMarkSchemeUpload({ id: msFilename, filename: msFilename, url: msUrl, data: msBase64 }, msPages);
+        onMarkSchemeUpload({ id: msFilename, filename: msFilename, url: msUrl, data: msBase64, featuredPaperId: paper.id }, msPages);
       }
     } catch (e: any) {
       setError(e.message || 'Failed to load featured paper');

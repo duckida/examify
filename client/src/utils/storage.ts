@@ -88,7 +88,11 @@ export function saveSession(session: SavedSession): boolean {
 
     // Store metadata in localStorage (sync)
     const msMeta = session.markSchemeInfo
-      ? { id: session.markSchemeInfo.id, filename: session.markSchemeInfo.filename }
+      ? {
+          id: session.markSchemeInfo.id,
+          filename: session.markSchemeInfo.filename,
+          featuredPaperId: session.markSchemeInfo.featuredPaperId,
+        }
       : null;
     const pdfMeta = { id: session.pdfInfo.id, filename: session.pdfInfo.filename };
 
@@ -120,7 +124,7 @@ interface SessionMeta {
   currentPage: number;
   annotations: Record<number, PageAnnotations>;
   marks: MarkRecord[];
-  markSchemeInfo: { id: string; filename: string } | null;
+  markSchemeInfo: { id: string; filename: string; featuredPaperId?: string } | null;
   markSchemeTotalPages: number;
   parsedMarkSchemeText: string | null;
 }
@@ -172,6 +176,7 @@ export async function loadSessionAsync(key?: string): Promise<SavedSession | nul
         filename: meta.markSchemeInfo.filename,
         url: '',
         data: msData,
+        featuredPaperId: meta.markSchemeInfo.featuredPaperId,
       };
       if (msData) {
         const blob = new Blob([Uint8Array.from(atob(msData), c => c.charCodeAt(0))], { type: 'application/pdf' });
