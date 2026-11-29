@@ -173,8 +173,6 @@ const MarkPanel = forwardRef<MarkPanelHandle, Props>(function MarkPanel({
 
   return (
     <div className="mark-panel" ref={panelRef}>
-      <ScoreSection marks={marks} />
-
       <div className="mark-tabs" role="tablist" aria-label="Marking panel">
         <button
           type="button"
@@ -206,6 +204,8 @@ const MarkPanel = forwardRef<MarkPanelHandle, Props>(function MarkPanel({
 
       {activeTab === 'mark' ? (
         <div className="mark-tab-content">
+          <ScoreSection marks={marks} />
+
           <div className="mark-controls">
             <textarea
               className="context-input"
@@ -215,19 +215,13 @@ const MarkPanel = forwardRef<MarkPanelHandle, Props>(function MarkPanel({
               rows={2}
             />
 
-            {markSchemeInfo && (
+            {markSchemeInfo && (parsingMarkScheme || parseError) && (
               <div className={`ms-badge ${parseError ? 'ms-badge-error' : ''}`}>
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                   <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
                   <polyline points="14 2 14 8 20 8" />
                 </svg>
-                {parsingMarkScheme
-                  ? 'Parsing mark scheme...'
-                  : parsedMarkSchemeText
-                    ? 'Using mark scheme'
-                    : parseError
-                      ? `Parse failed: ${parseError}`
-                      : 'Mark scheme loaded (not parsed)'}
+                {parsingMarkScheme ? 'Parsing mark scheme...' : `Parse failed: ${parseError}`}
               </div>
             )}
 

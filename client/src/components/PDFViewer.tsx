@@ -441,7 +441,13 @@ export default function PDFViewer({
           <button
             className={`btn-ms-upload ${markSchemeInfo ? 'active' : ''}`}
             onClick={() => setShowMsModal(true)}
-            title={markSchemeInfo ? 'Replace mark scheme' : 'Upload mark scheme'}
+            title={
+              markSchemeInfo
+                ? parsedMarkSchemeText
+                  ? 'Using mark scheme — click to replace'
+                  : 'Replace mark scheme'
+                : 'Upload mark scheme'
+            }
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
@@ -450,7 +456,7 @@ export default function PDFViewer({
               <line x1="9" y1="15" x2="12" y2="12" />
               <line x1="15" y1="15" x2="12" y2="12" />
             </svg>
-            {markSchemeInfo ? 'Added' : 'Add Mark Scheme'}
+            {markSchemeInfo ? (parsedMarkSchemeText ? 'Using' : 'Added') : 'Add Mark Scheme'}
           </button>
 
           <div className="settings-container" ref={settingsRef}>
