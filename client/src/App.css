@@ -1408,53 +1408,52 @@
 
 /* Score Section */
 .score-section {
-  margin-bottom: 16px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-xl);
-  overflow: hidden;
-}
-
-.score-section-header {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 8px 12px;
-  background: var(--color-bg-muted);
-  font-size: 12px;
-  font-weight: 600;
+  gap: 8px;
+  flex-shrink: 0;
+  margin-bottom: 12px;
+  padding: 7px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  background: var(--color-primary-lighter);
+}
+
+.score-section-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 10px;
+  font-weight: 700;
   color: var(--color-text-secondary);
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  border-bottom: 1px solid var(--color-border);
-}
-
-.score-section-body {
-  padding: 12px;
-  text-align: center;
+  white-space: nowrap;
 }
 
 .score-section-main {
   display: flex;
   align-items: baseline;
-  justify-content: center;
-  gap: 2px;
+  gap: 1px;
+  margin-left: auto;
 }
 
 .score-section-value {
-  font-size: 32px;
+  font-size: 18px;
   font-weight: 800;
   color: var(--color-text-primary);
   line-height: 1;
 }
 
 .score-section-divider {
-  font-size: 20px;
+  font-size: 12px;
   color: var(--color-text-secondary);
-  margin: 0 2px;
+  margin: 0 1px;
 }
 
 .score-section-total {
-  font-size: 20px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--color-text-secondary);
 }
@@ -1462,23 +1461,23 @@
 .score-section-meta {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 12px;
-  margin-top: 8px;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .score-section-percentage {
-  font-size: 13px;
+  font-size: 10px;
   font-weight: 700;
   color: var(--color-text-primary);
-  background: var(--color-primary-lighter);
-  padding: 2px 8px;
+  background: var(--color-bg);
+  padding: 1px 6px;
   border-radius: var(--radius-2xl);
 }
 
 .score-section-pages {
-  font-size: 12px;
+  font-size: 10px;
   color: var(--color-text-secondary);
+  white-space: nowrap;
 }
 
 .settings-toggle {

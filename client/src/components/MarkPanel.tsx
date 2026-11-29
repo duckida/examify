@@ -173,6 +173,8 @@ const MarkPanel = forwardRef<MarkPanelHandle, Props>(function MarkPanel({
 
   return (
     <div className="mark-panel" ref={panelRef}>
+      <ScoreSection marks={marks} />
+
       <div className="mark-tabs" role="tablist" aria-label="Marking panel">
         <button
           type="button"
@@ -204,8 +206,6 @@ const MarkPanel = forwardRef<MarkPanelHandle, Props>(function MarkPanel({
 
       {activeTab === 'mark' ? (
         <div className="mark-tab-content">
-          <ScoreSection marks={marks} />
-
           <div className="mark-controls">
             <textarea
               className="context-input"
