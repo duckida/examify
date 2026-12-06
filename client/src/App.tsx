@@ -2,7 +2,8 @@ import { useState, useCallback, useRef, useEffect } from 'react';
 import type { PDFInfo, PageAnnotations, MarkResult, MarkRecord } from './types';
 import UploadPage from './components/UploadPage';
 import PDFViewer from './components/PDFViewer';
-import { saveSession, loadSessionAsync, clearLastSessionKey } from './utils/storage';
+import type { NewPaperPayload } from './components/AddPaperModal';
+import { saveSession, loadSessionAsync, clearLastSessionKey, type SavedSession } from './utils/storage';
 import { arrayBufferToBase64, getPDFPageCountFromBuffer } from './utils/pdf';
 import { track } from './utils/analytics';
 import { runJob, JobError } from './utils/jobs';
@@ -14,6 +15,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [pdfInfo, setPDFInfo] = useState<PDFInfo | null>(null);
   const [markSchemeInfo, setMarkSchemeInfo] = useState<PDFInfo | null>(null);
+  const [paperCategory, setPaperCategory] = useState<string | undefined>(undefined);
   const [markSchemeTotalPages, setMarkSchemeTotalPages] = useState(0);
   const [currentPage, setCurrentPage] = useState(1);
   const [totalPages, setTotalPages] = useState(0);
@@ -183,6 +185,7 @@ export default function App() {
           setCurrentPage(saved.currentPage);
           setAnnotations(saved.annotations);
           setMarks(saved.marks);
+          setPaperCategory(saved.category);
           setParsedMarkSchemeText(saved.parsedMarkSchemeText);
           if (saved.markSchemeInfo?.url) {
             msUrlRef.current = saved.markSchemeInfo.url;
@@ -217,8 +220,9 @@ export default function App() {
       markSchemeInfo,
       markSchemeTotalPages,
       parsedMarkSchemeText,
+      category: paperCategory,
     });
-  }, [loading, pdfInfo, totalPages, currentPage, annotations, marks, markSchemeInfo, markSchemeTotalPages, parsedMarkSchemeText]);
+  }, [loading, pdfInfo, totalPages, currentPage, annotations, marks, markSchemeInfo, markSchemeTotalPages, parsedMarkSchemeText, paperCategory]);
 
   // Re-trigger parse on reload if mark scheme exists but text is missing
   useEffect(() => {
@@ -291,34 +295,33 @@ export default function App() {
     if (markSchemeInfo) triggerParse(markSchemeInfo);
   }, [markSchemeInfo, triggerParse]);
 
-  const handleUploadComplete = useCallback((info: PDFInfo, pages: number) => {
+  const handleAddPaper = useCallback((paper: NewPaperPayload) => {
     if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
     if (msUrlRef.current) URL.revokeObjectURL(msUrlRef.current);
     if (parseAbortRef.current) parseAbortRef.current.abort();
-    pdfUrlRef.current = info.url;
-    msUrlRef.current = null;
-    setPDFInfo(info);
-    setTotalPages(pages);
+    pdfUrlRef.current = paper.info.url;
+    msUrlRef.current = paper.markSchemeInfo?.url ?? null;
+    setPDFInfo(paper.info);
+    setTotalPages(paper.totalPages);
     setCurrentPage(1);
-    setMarkSchemeInfo(null);
-    setMarkSchemeTotalPages(0);
+    setMarkSchemeInfo(paper.markSchemeInfo);
+    setMarkSchemeTotalPages(paper.markSchemeTotalPages);
     setParsedMarkSchemeText(null);
     setParseError(null);
     setAnnotations({});
     setMarks([]);
-    track('pdf_uploaded', { pages });
-  }, []);
+    setPaperCategory(paper.category);
+    track('pdf_uploaded', {
+      pages: paper.totalPages,
+      category: paper.category,
+      hasMarkScheme: !!paper.markSchemeInfo,
+    });
+    if (paper.markSchemeInfo?.data) {
+      triggerParse(paper.markSchemeInfo);
+    }
+  }, [triggerParse]);
 
-  const handleRestoreSession = useCallback((session: {
-    pdfInfo: PDFInfo;
-    totalPages: number;
-    currentPage: number;
-    annotations: Record<number, PageAnnotations>;
-    marks: MarkRecord[];
-    markSchemeInfo: PDFInfo | null;
-    markSchemeTotalPages: number;
-    parsedMarkSchemeText: string | null;
-  }) => {
+  const handleRestoreSession = useCallback((session: SavedSession) => {
     if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
     if (msUrlRef.current) URL.revokeObjectURL(msUrlRef.current);
     if (parseAbortRef.current) parseAbortRef.current.abort();
@@ -332,6 +335,7 @@ export default function App() {
     setMarkSchemeInfo(session.markSchemeInfo);
     setMarkSchemeTotalPages(session.markSchemeTotalPages);
     setParsedMarkSchemeText(session.parsedMarkSchemeText);
+    setPaperCategory(session.category);
     setParseError(null);
     setMarkError(null);
   }, []);
@@ -357,6 +361,7 @@ export default function App() {
     setAnnotations({});
     setMarks([]);
     setMarkError(null);
+    setPaperCategory(undefined);
   }, []);
 
   const handleExport = useCallback(() => {
@@ -371,6 +376,7 @@ export default function App() {
       annotations,
       marks,
       parsedMarkSchemeText,
+      category: paperCategory,
     };
     const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -380,7 +386,7 @@ export default function App() {
     a.click();
     URL.revokeObjectURL(url);
     track('session_exported', { marks: marks.length });
-  }, [pdfInfo, markSchemeInfo, markSchemeTotalPages, totalPages, currentPage, annotations, marks, parsedMarkSchemeText]);
+  }, [pdfInfo, markSchemeInfo, markSchemeTotalPages, totalPages, currentPage, annotations, marks, parsedMarkSchemeText, paperCategory]);
 
   const handleImport = useCallback(async (file: File) => {
     try {
@@ -412,6 +418,7 @@ export default function App() {
       setMarkSchemeInfo(data.markSchemeInfo ?? null);
       setMarkSchemeTotalPages(data.markSchemeTotalPages ?? 0);
       setParsedMarkSchemeText(data.parsedMarkSchemeText ?? null);
+      setPaperCategory(typeof data.category === 'string' ? data.category : undefined);
       setParseError(null);
       setMarkError(null);
       setCurrentPage(1);
@@ -478,8 +485,7 @@ export default function App() {
   if (!pdfInfo) {
     return (
       <UploadPage
-        onUploadComplete={handleUploadComplete}
-        onMarkSchemeUpload={handleMarkSchemeUpload}
+        onAddPaper={handleAddPaper}
         onRestoreSession={handleRestoreSession}
         onImport={handleImport}
       />

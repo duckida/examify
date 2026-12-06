@@ -1,98 +1,59 @@
-import { useState, useRef, useEffect, type FormEvent } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import type { PDFInfo } from '../types';
-import { getAllSavedSessionKeys, deleteSession, loadSessionAsync } from '../utils/storage';
+import {
+  getAllSavedSessions,
+  deleteSession,
+  loadSessionAsync,
+  getCategories,
+  ensureCategory,
+  type SavedSession,
+  type SavedSessionSummary,
+} from '../utils/storage';
 import { arrayBufferToBase64, getPDFPageCountFromBuffer } from '../utils/pdf';
 import { track } from '../utils/analytics';
 import { FEATURED_PAPERS, SUBJECT_COLORS, type FeaturedPaper } from '../data/featuredPapers';
+import AddPaperModal, { type NewPaperPayload } from './AddPaperModal';
 
 interface Props {
-  onUploadComplete: (info: PDFInfo, totalPages: number) => void;
-  onMarkSchemeUpload: (info: PDFInfo, totalPages: number) => void;
-  onRestoreSession: (session: {
-    pdfInfo: PDFInfo;
-    totalPages: number;
-    currentPage: number;
-    annotations: Record<number, any>;
-    marks: any[];
-    markSchemeInfo: PDFInfo | null;
-    markSchemeTotalPages: number;
-    parsedMarkSchemeText: string | null;
-  }) => void;
+  onAddPaper: (paper: NewPaperPayload) => void;
+  onRestoreSession: (session: SavedSession) => void;
   onImport: (file: File) => void;
 }
 
-export default function UploadPage({ onUploadComplete, onMarkSchemeUpload, onRestoreSession, onImport }: Props) {
-  const [dragOver, setDragOver] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [loadingLabel, setLoadingLabel] = useState('Loading...');
+const UNCATEGORISED = 'Uncategorised';
+
+function bufferToPDFInfo(buffer: ArrayBuffer, filename: string): PDFInfo {
+  const blob = new Blob([buffer], { type: 'application/pdf' });
+  return {
+    id: filename,
+    filename,
+    url: URL.createObjectURL(blob),
+    data: arrayBufferToBase64(buffer),
+  };
+}
+
+export default function UploadPage({ onAddPaper, onRestoreSession, onImport }: Props) {
   const [error, setError] = useState<string | null>(null);
-  const [savedPapers, setSavedPapers] = useState<{ key: string; filename: string }[]>([]);
+  const [savedPapers, setSavedPapers] = useState<SavedSessionSummary[]>([]);
+  const [categories, setCategories] = useState<string[]>(getCategories);
+  const [search, setSearch] = useState('');
+  const [activeCategory, setActiveCategory] = useState('all');
   const [deleting, setDeleting] = useState<string | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
   const [activeSubject, setActiveSubject] = useState<'Biology' | 'Chemistry' | 'Physics' | 'Business'>('Biology');
   const [loadingPaper, setLoadingPaper] = useState<string | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const urlRef = useRef<HTMLInputElement>(null);
+  const [showAddPaper, setShowAddPaper] = useState(false);
   const importRef = useRef<HTMLInputElement>(null);
 
   const handleImportClick = () => importRef.current?.click();
 
   useEffect(() => {
-    setSavedPapers(getAllSavedSessionKeys());
+    setSavedPapers(getAllSavedSessions());
+    setCategories(getCategories());
   }, []);
 
-  const loadPDFFromBuffer = async (buffer: ArrayBuffer, filename: string) => {
-    const blob = new Blob([buffer], { type: 'application/pdf' });
-    const blobUrl = URL.createObjectURL(blob);
-    const base64 = arrayBufferToBase64(buffer);
-    const numPages = await getPDFPageCountFromBuffer(buffer);
-    const info: PDFInfo = { id: filename, filename, url: blobUrl, data: base64 };
-    onUploadComplete(info, numPages);
-  };
-
-  const handleFile = async (file: File) => {
-    if (file.type !== 'application/pdf') {
-      setError('Please upload a PDF file');
-      return;
-    }
-    setLoading(true);
-    setLoadingLabel('Loading PDF...');
-    setError(null);
-
-    try {
-      const buffer = await file.arrayBuffer();
-      await loadPDFFromBuffer(buffer, file.name);
-    } catch (e: any) {
-      setError(e.message || 'Failed to load PDF');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleURL = async () => {
-    const url = urlRef.current?.value?.trim();
-    if (!url) {
-      setError('Enter a PDF URL');
-      return;
-    }
-    setLoading(true);
-    setLoadingLabel('Downloading PDF...');
-    setError(null);
-
-    try {
-      const res = await fetch(`/api/fetch-pdf?url=${encodeURIComponent(url)}`);
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ error: 'Failed to fetch PDF' }));
-        throw new Error(err.error || `HTTP ${res.status}`);
-      }
-      const buffer = await res.arrayBuffer();
-      const filename = url.split('/').pop() || 'document.pdf';
-      await loadPDFFromBuffer(buffer, filename);
-    } catch (e: any) {
-      setError(e.message || 'Failed to load PDF from URL');
-    } finally {
-      setLoading(false);
-    }
+  const handleAddCategory = (name: string) => {
+    setCategories(ensureCategory(name));
   };
 
   const handleReopen = async (key: string) => {
@@ -125,16 +86,6 @@ export default function UploadPage({ onUploadComplete, onMarkSchemeUpload, onRes
     }
   };
 
-  const onSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    const file = inputRef.current?.files?.[0];
-    if (file) handleFile(file);
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') handleURL();
-  };
-
   const handleFeaturedPaper = async (paper: FeaturedPaper) => {
     setLoadingPaper(paper.id);
     setError(null);
@@ -150,25 +101,70 @@ export default function UploadPage({ onUploadComplete, onMarkSchemeUpload, onRes
         throw new Error(err.error || `HTTP ${qpRes.status}`);
       }
 
-      const qpBuffer = await qpRes.arrayBuffer();
-      const filename = `${paper.examBoard} ${paper.subject} ${paper.year} ${paper.paper}.pdf`;
-      await loadPDFFromBuffer(qpBuffer, filename);
+      const [qpBuffer, msBuffer] = await Promise.all([
+        qpRes.arrayBuffer(),
+        msRes.ok ? msRes.arrayBuffer() : Promise.resolve(null),
+      ]);
 
-      if (msRes.ok) {
-        const msBuffer = await msRes.arrayBuffer();
-        const msBlob = new Blob([msBuffer], { type: 'application/pdf' });
-        const msUrl = URL.createObjectURL(msBlob);
-        const msBase64 = arrayBufferToBase64(msBuffer);
-        const msPages = await getPDFPageCountFromBuffer(msBuffer);
-        const msFilename = `${paper.examBoard} ${paper.subject} ${paper.year} ${paper.paper} MS.pdf`;
-        onMarkSchemeUpload({ id: msFilename, filename: msFilename, url: msUrl, data: msBase64, featuredPaperId: paper.id }, msPages);
-      }
+      const filename = `${paper.examBoard} ${paper.subject} ${paper.year} ${paper.paper}.pdf`;
+      const msFilename = `${paper.examBoard} ${paper.subject} ${paper.year} ${paper.paper} MS.pdf`;
+
+      const [totalPages, markSchemeTotalPages] = await Promise.all([
+        getPDFPageCountFromBuffer(qpBuffer),
+        msBuffer ? getPDFPageCountFromBuffer(msBuffer) : Promise.resolve(0),
+      ]);
+
+      setCategories(ensureCategory(paper.subject));
+
+      const msInfo = msBuffer
+        ? { ...bufferToPDFInfo(msBuffer, msFilename), featuredPaperId: paper.id }
+        : null;
+
+      onAddPaper({
+        info: bufferToPDFInfo(qpBuffer, filename),
+        totalPages,
+        markSchemeInfo: msInfo,
+        markSchemeTotalPages,
+        category: paper.subject,
+      });
     } catch (e: any) {
       setError(e.message || 'Failed to load featured paper');
     } finally {
       setLoadingPaper(null);
     }
   };
+
+  const query = search.trim().toLowerCase();
+  const visiblePapers = savedPapers.filter(paper => {
+    const matchesCategory = activeCategory === 'all' || (paper.category || UNCATEGORISED) === activeCategory;
+    const matchesSearch =
+      !query ||
+      paper.filename.toLowerCase().includes(query) ||
+      (paper.category || UNCATEGORISED).toLowerCase().includes(query);
+    return matchesCategory && matchesSearch;
+  });
+
+  const showGroups = activeCategory === 'all' && !query;
+  const categoryOrder = [...categories, UNCATEGORISED];
+  const groups = (() => {
+    const map = new Map<string, SavedSessionSummary[]>();
+    for (const paper of visiblePapers) {
+      const group = paper.category || UNCATEGORISED;
+      const list = map.get(group) || [];
+      list.push(paper);
+      map.set(group, list);
+    }
+    return [...map.entries()].sort((a, b) => {
+      const ai = categoryOrder.indexOf(a[0]);
+      const bi = categoryOrder.indexOf(b[0]);
+      if (ai !== -1 || bi !== -1) {
+        return (ai === -1 ? Number.MAX_SAFE_INTEGER : ai) - (bi === -1 ? Number.MAX_SAFE_INTEGER : bi);
+      }
+      return a[0].localeCompare(b[0]);
+    });
+  })();
+
+  const hasUncategorised = savedPapers.some(paper => !paper.category);
 
   const filteredPapers = FEATURED_PAPERS.filter(p => p.subject === activeSubject);
 
@@ -230,66 +226,17 @@ export default function UploadPage({ onUploadComplete, onMarkSchemeUpload, onRes
           <img src="/icon.svg" alt="" className="upload-logo" />
           <h1>Examify</h1>
         </div>
-        <form onSubmit={onSubmit}>
-          <div
-            className={`drop-zone ${dragOver ? 'drag-over' : ''}`}
-            onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
-            onDragLeave={() => setDragOver(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setDragOver(false);
-              const file = e.dataTransfer.files[0];
-              if (file) handleFile(file);
-            }}
-            onClick={() => inputRef.current?.click()}
-          >
-            {loading ? (
-              <div className="uploading">
-                <div className="spinner" />
-                <p>{loadingLabel}</p>
-              </div>
-            ) : (
-              <>
-                <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                  <polyline points="14 2 14 8 20 8" />
-                  <line x1="12" y1="18" x2="12" y2="12" />
-                  <line x1="9" y1="15" x2="12" y2="12" />
-                  <line x1="15" y1="15" x2="12" y2="12" />
-                </svg>
-                <p>Drop your PDF here or click to browse</p>
-              </>
-            )}
-          </div>
-          <input
-            ref={inputRef}
-            type="file"
-            accept=".pdf"
-            onChange={() => {
-              const file = inputRef.current?.files?.[0];
-              if (file) handleFile(file);
-            }}
-            hidden
-          />
-          <div className="url-input-row">
-            <div className="url-input-wrapper">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-              </svg>
-              <input
-                ref={urlRef}
-                type="text"
-                placeholder="Or paste a PDF URL and press Enter"
-                onKeyDown={handleKeyDown}
-              />
-            </div>
-            <button type="button" className="btn-url-load" onClick={handleURL} disabled={loading}>
-              Load
-            </button>
-          </div>
-          {error && <p className="error">{error}</p>}
-        </form>
+
+        <button className="btn-add-paper" onClick={() => setShowAddPaper(true)}>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+            <line x1="12" y1="5" x2="12" y2="19" />
+            <line x1="5" y1="12" x2="19" y2="12" />
+          </svg>
+          Add paper
+        </button>
+        <p className="add-paper-caption">Add a question paper, then optionally its mark scheme.</p>
+
+        {error && <p className="error">{error}</p>}
 
         <div className="saved-papers">
           <div className="saved-papers-header">
@@ -314,43 +261,159 @@ export default function UploadPage({ onUploadComplete, onMarkSchemeUpload, onRes
               e.target.value = '';
             }}
           />
+
           {savedPapers.length > 0 && (
-            <ul className="saved-list">
-              {savedPapers.map((paper) => (
-                <li key={paper.key} className="saved-item">
-                  <button
-                    className="saved-name"
-                    onClick={() => handleReopen(paper.key)}
-                    disabled={opening === paper.key || deleting === paper.key}
-                    title="Open this paper"
-                  >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                      <polyline points="14 2 14 8 20 8" />
+            <>
+              <div className="saved-search">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <circle cx="11" cy="11" r="8" />
+                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                </svg>
+                <input
+                  type="text"
+                  placeholder="Search saved papers..."
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    if (e.target.value && activeCategory !== 'all') setActiveCategory('all');
+                  }}
+                />
+                {search && (
+                  <button className="saved-search-clear" onClick={() => setSearch('')} aria-label="Clear search">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                      <line x1="18" y1="6" x2="6" y2="18" />
+                      <line x1="6" y1="6" x2="18" y2="18" />
                     </svg>
-                    {opening === paper.key ? 'Loading...' : paper.filename}
                   </button>
+                )}
+              </div>
+
+              <div className="saved-category-tabs">
+                <button
+                  className={`saved-category-tab ${activeCategory === 'all' ? 'active' : ''}`}
+                  onClick={() => setActiveCategory('all')}
+                >
+                  All
+                </button>
+                {categories.map(category => (
                   <button
-                    className="saved-delete"
-                    onClick={() => handleDelete(paper.key, paper.filename)}
-                    disabled={opening === paper.key || deleting === paper.key}
-                    title="Delete this paper"
+                    key={category}
+                    className={`saved-category-tab ${activeCategory === category ? 'active' : ''}`}
+                    onClick={() => setActiveCategory(category)}
                   >
-                    {deleting === paper.key ? (
-                      <div className="spinner-tiny" />
-                    ) : (
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                        <polyline points="3 6 5 6 21 6" />
-                        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                      </svg>
-                    )}
+                    {category}
                   </button>
-                </li>
-              ))}
-            </ul>
+                ))}
+                {hasUncategorised && (
+                  <button
+                    className={`saved-category-tab ${activeCategory === UNCATEGORISED ? 'active' : ''}`}
+                    onClick={() => setActiveCategory(UNCATEGORISED)}
+                  >
+                    {UNCATEGORISED}
+                  </button>
+                )}
+              </div>
+            </>
           )}
+
+          <div className="saved-list-scroll">
+            {savedPapers.length === 0 ? (
+              <p className="saved-empty">No saved papers yet. Add one to get started.</p>
+            ) : visiblePapers.length === 0 ? (
+              <p className="saved-empty">No papers match your search.</p>
+            ) : showGroups ? (
+              groups.map(([group, papers]) => (
+                <div key={group} className="saved-group">
+                  <h3 className="saved-group-title">
+                    {group}
+                    <span className="saved-group-count">{papers.length}</span>
+                  </h3>
+                  <ul className="saved-list">
+                    {papers.map(paper => (
+                      <li key={paper.key} className="saved-item">
+                        <button
+                          className="saved-name"
+                          onClick={() => handleReopen(paper.key)}
+                          disabled={opening === paper.key || deleting === paper.key}
+                          title="Open this paper"
+                        >
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                            <polyline points="14 2 14 8 20 8" />
+                          </svg>
+                          <span className="saved-name-text">{opening === paper.key ? 'Loading...' : paper.filename}</span>
+                        </button>
+                        <button
+                          className="saved-delete"
+                          onClick={() => handleDelete(paper.key, paper.filename)}
+                          disabled={opening === paper.key || deleting === paper.key}
+                          title="Delete this paper"
+                        >
+                          {deleting === paper.key ? (
+                            <div className="spinner-tiny" />
+                          ) : (
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                              <polyline points="3 6 5 6 21 6" />
+                              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                            </svg>
+                          )}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))
+            ) : (
+              <ul className="saved-list">
+                {visiblePapers.map(paper => (
+                  <li key={paper.key} className="saved-item">
+                    <button
+                      className="saved-name"
+                      onClick={() => handleReopen(paper.key)}
+                      disabled={opening === paper.key || deleting === paper.key}
+                      title="Open this paper"
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                        <polyline points="14 2 14 8 20 8" />
+                      </svg>
+                      <span className="saved-name-text">{opening === paper.key ? 'Loading...' : paper.filename}</span>
+                    </button>
+                    <span className="saved-item-category">{paper.category || UNCATEGORISED}</span>
+                    <button
+                      className="saved-delete"
+                      onClick={() => handleDelete(paper.key, paper.filename)}
+                      disabled={opening === paper.key || deleting === paper.key}
+                      title="Delete this paper"
+                    >
+                      {deleting === paper.key ? (
+                        <div className="spinner-tiny" />
+                      ) : (
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                          <polyline points="3 6 5 6 21 6" />
+                          <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                        </svg>
+                      )}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </div>
       </div>
+
+      {showAddPaper && (
+        <AddPaperModal
+          categories={categories}
+          onAddCategory={handleAddCategory}
+          onComplete={(paper) => {
+            setShowAddPaper(false);
+            onAddPaper(paper);
+          }}
+          onClose={() => setShowAddPaper(false)}
+        />
+      )}
     </div>
   );
 }

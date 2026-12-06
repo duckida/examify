@@ -4,8 +4,10 @@ const PREFIX = 'examify_';
 const DB_NAME = 'examify';
 const DB_VERSION = 1;
 const DB_STORE = 'pdfs';
+const CATEGORIES_KEY = PREFIX + 'categories';
+const DEFAULT_CATEGORIES = ['Maths', 'Physics'];
 
-interface SavedSession {
+export interface SavedSession {
   pdfInfo: PDFInfo;
   totalPages: number;
   currentPage: number;
@@ -14,6 +16,47 @@ interface SavedSession {
   markSchemeInfo: PDFInfo | null;
   markSchemeTotalPages: number;
   parsedMarkSchemeText: string | null;
+  category?: string;
+}
+
+export interface SavedSessionSummary {
+  key: string;
+  filename: string;
+  category: string;
+}
+
+// --- Categories ---
+
+export function getCategories(): string[] {
+  try {
+    const raw = localStorage.getItem(CATEGORIES_KEY);
+    if (!raw) return [...DEFAULT_CATEGORIES];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [...DEFAULT_CATEGORIES];
+    const seen = new Set<string>();
+    const categories = parsed
+      .filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+      .map(c => c.trim())
+      .filter(c => {
+        const lower = c.toLowerCase();
+        if (seen.has(lower)) return false;
+        seen.add(lower);
+        return true;
+      });
+    return categories.length ? categories : [...DEFAULT_CATEGORIES];
+  } catch {
+    return [...DEFAULT_CATEGORIES];
+  }
+}
+
+export function ensureCategory(name: string): string[] {
+  const trimmed = name.trim();
+  const categories = getCategories();
+  if (trimmed && !categories.some(c => c.toLowerCase() === trimmed.toLowerCase())) {
+    categories.push(trimmed);
+    localStorage.setItem(CATEGORIES_KEY, JSON.stringify(categories));
+  }
+  return categories;
 }
 
 function getStorageKey(pdfInfo: PDFInfo): string {
@@ -105,6 +148,7 @@ export function saveSession(session: SavedSession): boolean {
       markSchemeInfo: msMeta,
       markSchemeTotalPages: session.markSchemeTotalPages,
       parsedMarkSchemeText: session.parsedMarkSchemeText,
+      category: session.category ?? '',
     });
     localStorage.setItem(key, payload);
     localStorage.setItem(PREFIX + 'lastKey', key);
@@ -127,6 +171,7 @@ interface SessionMeta {
   markSchemeInfo: { id: string; filename: string; featuredPaperId?: string } | null;
   markSchemeTotalPages: number;
   parsedMarkSchemeText: string | null;
+  category?: string;
 }
 
 function loadSessionMeta(key: string): SessionMeta | null {
@@ -193,6 +238,7 @@ export async function loadSessionAsync(key?: string): Promise<SavedSession | nul
       markSchemeInfo,
       markSchemeTotalPages: meta.markSchemeTotalPages,
       parsedMarkSchemeText: meta.parsedMarkSchemeText,
+      category: meta.category ?? '',
     };
   } catch {
     return null;
@@ -209,17 +255,26 @@ export function loadLastSessionMeta(): SessionMeta | null {
 
 // --- List all saved sessions ---
 
-export function getAllSavedSessionKeys(): { key: string; filename: string }[] {
-  const sessions: { key: string; filename: string }[] = [];
+export function getAllSavedSessions(): SavedSessionSummary[] {
+  const sessions: SavedSessionSummary[] = [];
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i);
-    if (k && k.startsWith(PREFIX) && k !== PREFIX + 'lastKey') {
+    if (
+      k &&
+      k.startsWith(PREFIX) &&
+      k !== PREFIX + 'lastKey' &&
+      k !== CATEGORIES_KEY
+    ) {
       try {
         const raw = localStorage.getItem(k);
         if (!raw) continue;
         const data = JSON.parse(raw);
         if (data.pdfInfo?.filename) {
-          sessions.push({ key: k, filename: data.pdfInfo.filename });
+          sessions.push({
+            key: k,
+            filename: data.pdfInfo.filename,
+            category: typeof data.category === 'string' ? data.category : '',
+          });
         }
       } catch {
         // skip corrupt entries
