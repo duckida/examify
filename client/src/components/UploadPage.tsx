@@ -135,6 +135,19 @@ export default function UploadPage({ onAddPaper, onRestoreSession, onImport }: P
   };
 
   const query = search.trim().toLowerCase();
+  const availableCategories = (() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const name of [...categories, ...savedPapers.map(paper => paper.category)]) {
+      const trimmed = name?.trim();
+      if (!trimmed) continue;
+      const lower = trimmed.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      list.push(trimmed);
+    }
+    return list;
+  })();
   const visiblePapers = savedPapers.filter(paper => {
     const matchesCategory = activeCategory === 'all' || (paper.category || UNCATEGORISED) === activeCategory;
     const matchesSearch =
@@ -145,7 +158,7 @@ export default function UploadPage({ onAddPaper, onRestoreSession, onImport }: P
   });
 
   const showGroups = activeCategory === 'all' && !query;
-  const categoryOrder = [...categories, UNCATEGORISED];
+  const categoryOrder = [...availableCategories, UNCATEGORISED];
   const groups = (() => {
     const map = new Map<string, SavedSessionSummary[]>();
     for (const paper of visiblePapers) {
@@ -295,7 +308,7 @@ export default function UploadPage({ onAddPaper, onRestoreSession, onImport }: P
                 >
                   All
                 </button>
-                {categories.map(category => (
+                {availableCategories.map(category => (
                   <button
                     key={category}
                     className={`saved-category-tab ${activeCategory === category ? 'active' : ''}`}
@@ -405,7 +418,7 @@ export default function UploadPage({ onAddPaper, onRestoreSession, onImport }: P
 
       {showAddPaper && (
         <AddPaperModal
-          categories={categories}
+          categories={availableCategories}
           onAddCategory={handleAddCategory}
           onComplete={(paper) => {
             setShowAddPaper(false);

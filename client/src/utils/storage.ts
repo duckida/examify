@@ -5,7 +5,8 @@ const DB_NAME = 'examify';
 const DB_VERSION = 1;
 const DB_STORE = 'pdfs';
 const CATEGORIES_KEY = PREFIX + 'categories';
-const DEFAULT_CATEGORIES = ['Maths', 'Physics'];
+// Categories that older builds silently created for every user.
+const LEGACY_DEFAULT_CATEGORIES = ['maths', 'physics'];
 
 export interface SavedSession {
   pdfInfo: PDFInfo;
@@ -30,11 +31,11 @@ export interface SavedSessionSummary {
 export function getCategories(): string[] {
   try {
     const raw = localStorage.getItem(CATEGORIES_KEY);
-    if (!raw) return [...DEFAULT_CATEGORIES];
+    if (!raw) return [];
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [...DEFAULT_CATEGORIES];
+    if (!Array.isArray(parsed)) return [];
     const seen = new Set<string>();
-    const categories = parsed
+    let categories = parsed
       .filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
       .map(c => c.trim())
       .filter(c => {
@@ -43,9 +44,21 @@ export function getCategories(): string[] {
         seen.add(lower);
         return true;
       });
-    return categories.length ? categories : [...DEFAULT_CATEGORIES];
+
+    // Older versions pre-seeded "Maths" and "Physics". Drop them unless the
+    // user explicitly re-adds them later.
+    const seededLegacyDefaults =
+      categories.length >= 2 &&
+      categories[0].toLowerCase() === LEGACY_DEFAULT_CATEGORIES[0] &&
+      categories[1].toLowerCase() === LEGACY_DEFAULT_CATEGORIES[1];
+    if (seededLegacyDefaults) {
+      categories = categories.slice(2);
+      localStorage.setItem(CATEGORIES_KEY, JSON.stringify(categories));
+    }
+
+    return categories;
   } catch {
-    return [...DEFAULT_CATEGORIES];
+    return [];
   }
 }
 

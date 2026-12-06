@@ -32,6 +32,10 @@ function filenameFromUrl(url: string, fallback: string): string {
   }
 }
 
+function displayName(filename: string): string {
+  return filename.replace(/\.pdf$/i, '') || filename;
+}
+
 function isPdfFile(file: File): boolean {
   return file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
 }
@@ -45,11 +49,11 @@ async function fetchPdfBuffer(url: string): Promise<ArrayBuffer> {
   return res.arrayBuffer();
 }
 
-function toPDFInfo(file: LoadedFile): PDFInfo {
+function toPDFInfo(file: LoadedFile, filename = file.filename): PDFInfo {
   const blob = new Blob([file.buffer], { type: 'application/pdf' });
   return {
-    id: file.filename,
-    filename: file.filename,
+    id: filename,
+    filename,
     url: URL.createObjectURL(blob),
     data: arrayBufferToBase64(file.buffer),
   };
@@ -153,6 +157,8 @@ function SourcePanel({ selectedName, url, onUrlChange, onFile, placeholder, onEn
 export default function AddPaperModal({ categories, onAddCategory, onComplete, onClose }: Props) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [paperFile, setPaperFile] = useState<LoadedFile | null>(null);
+  const [paperName, setPaperName] = useState('');
+  const [nameTouched, setNameTouched] = useState(false);
   const [paperUrl, setPaperUrl] = useState('');
   const [markSchemeFile, setMarkSchemeFile] = useState<LoadedFile | null>(null);
   const [markSchemeUrl, setMarkSchemeUrl] = useState('');
@@ -166,6 +172,10 @@ export default function AddPaperModal({ categories, onAddCategory, onComplete, o
   useEffect(() => {
     if (addingCategory) addCategoryRef.current?.focus();
   }, [addingCategory]);
+
+  useEffect(() => {
+    if (step === 3 && categories.length === 0) setAddingCategory(true);
+  }, [step, categories.length]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -185,8 +195,12 @@ export default function AddPaperModal({ categories, onAddCategory, onComplete, o
     try {
       const buffer = await file.arrayBuffer();
       const loaded = { buffer, filename: file.name };
-      if (target === 'paper') setPaperFile(loaded);
-      else setMarkSchemeFile(loaded);
+      if (target === 'paper') {
+        setPaperFile(loaded);
+        if (!nameTouched) setPaperName(displayName(file.name));
+      } else {
+        setMarkSchemeFile(loaded);
+      }
     } catch (e: any) {
       setError(e.message || 'Failed to read PDF');
     } finally {
@@ -208,7 +222,9 @@ export default function AddPaperModal({ categories, onAddCategory, onComplete, o
     setBusy('Downloading paper...');
     try {
       const buffer = await fetchPdfBuffer(url);
-      setPaperFile({ buffer, filename: filenameFromUrl(url, 'question-paper.pdf') });
+      const filename = filenameFromUrl(url, 'question-paper.pdf');
+      setPaperFile({ buffer, filename });
+      if (!nameTouched) setPaperName(displayName(filename));
       setStep(2);
     } catch (e: any) {
       setError(e.message || 'Failed to load PDF from URL');
@@ -280,7 +296,8 @@ export default function AddPaperModal({ categories, onAddCategory, onComplete, o
         getPDFPageCountFromBuffer(paperFile.buffer),
         markSchemeFile ? getPDFPageCountFromBuffer(markSchemeFile.buffer) : Promise.resolve(0),
       ]);
-      const info = toPDFInfo(paperFile);
+      const filename = paperName.trim() || displayName(paperFile.filename);
+      const info = toPDFInfo(paperFile, filename);
       const markSchemeInfo = markSchemeFile ? toPDFInfo(markSchemeFile) : null;
       onComplete({
         info,
@@ -316,14 +333,29 @@ export default function AddPaperModal({ categories, onAddCategory, onComplete, o
         <h2>{tone}</h2>
 
         {step === 1 && (
-          <SourcePanel
-            selectedName={paperFile?.filename ?? null}
-            url={paperUrl}
-            onUrlChange={setPaperUrl}
-            onFile={(file) => readFile(file, 'paper')}
-            placeholder="https://.../question-paper.pdf"
-            onEnter={nextFromPaper}
-          />
+          <>
+            <label className="add-paper-name">
+              <span>Paper name</span>
+              <input
+                type="text"
+                value={paperName}
+                placeholder="e.g. Biology Paper 1"
+                maxLength={120}
+                onChange={(e) => {
+                  setPaperName(e.target.value);
+                  setNameTouched(e.target.value.trim().length > 0);
+                }}
+              />
+            </label>
+            <SourcePanel
+              selectedName={paperFile?.filename ?? null}
+              url={paperUrl}
+              onUrlChange={setPaperUrl}
+              onFile={(file) => readFile(file, 'paper')}
+              placeholder="https://.../question-paper.pdf"
+              onEnter={nextFromPaper}
+            />
+          </>
         )}
 
         {step === 2 && (

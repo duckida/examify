@@ -19,7 +19,9 @@ export async function getPDFPageCount(url: string): Promise<number> {
 export async function getPDFPageCountFromBuffer(buffer: ArrayBuffer): Promise<number> {
   await pdfjsWorkerPromise;
   const pdfjsLib = await import('pdfjs-dist');
-  const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
+  // pdf.js transfers the buffer to its worker, which detaches the caller's
+  // ArrayBuffer. Pass a copy so callers can keep using their original data.
+  const pdf = await pdfjsLib.getDocument({ data: buffer.slice(0) }).promise;
   const numPages = pdf.numPages;
   pdf.destroy();
   return numPages;
