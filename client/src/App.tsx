@@ -11,6 +11,17 @@ import './App.css';
 
 const PARSE_TIMEOUT_MS = 10 * 60 * 1000;
 
+function filenameFromUrlParam(url: string, fallback: string): string {
+  const raw = url.split('/').pop()?.split('?')[0] || fallback;
+  let name = raw;
+  try {
+    name = decodeURIComponent(raw);
+  } catch {
+    // Keep the raw name if it contains a malformed escape sequence.
+  }
+  return (name || fallback).replace(/%20/gi, ' ');
+}
+
 export default function App() {
   const [loading, setLoading] = useState(true);
   const [pdfInfo, setPDFInfo] = useState<PDFInfo | null>(null);
@@ -115,7 +126,7 @@ export default function App() {
         const qpBlob = new Blob([qpBuffer], { type: 'application/pdf' });
         const qpUrl = URL.createObjectURL(qpBlob);
         const qpBase64 = arrayBufferToBase64(qpBuffer);
-        const qpFilename = qp.split('/').pop() || 'question-paper.pdf';
+        const qpFilename = filenameFromUrlParam(qp, 'question-paper.pdf');
         const qpPages = await getPDFPageCountFromBuffer(qpBuffer);
         const qpInfo: PDFInfo = { id: qpFilename, filename: qpFilename, url: qpUrl, data: qpBase64 };
 
@@ -140,7 +151,7 @@ export default function App() {
           const msUrl = URL.createObjectURL(msBlob);
           const msBase64 = arrayBufferToBase64(msBuffer);
           const msPages = await getPDFPageCountFromBuffer(msBuffer);
-          const msFilename = ms.split('/').pop() || 'mark-scheme.pdf';
+          const msFilename = filenameFromUrlParam(ms, 'mark-scheme.pdf');
           const msInfo: PDFInfo = { id: msFilename, filename: msFilename, url: msUrl, data: msBase64 };
 
           if (cancelled) return;

@@ -8,6 +8,10 @@ const CATEGORIES_KEY = PREFIX + 'categories';
 // Categories that older builds silently created for every user.
 const LEGACY_DEFAULT_CATEGORIES = ['maths', 'physics'];
 
+function normalisePdfFilename(name: string): string {
+  return name.replace(/%20/gi, ' ');
+}
+
 export interface SavedSession {
   pdfInfo: PDFInfo;
   totalPages: number;
@@ -146,11 +150,14 @@ export function saveSession(session: SavedSession): boolean {
     const msMeta = session.markSchemeInfo
       ? {
           id: session.markSchemeInfo.id,
-          filename: session.markSchemeInfo.filename,
+          filename: normalisePdfFilename(session.markSchemeInfo.filename),
           featuredPaperId: session.markSchemeInfo.featuredPaperId,
         }
       : null;
-    const pdfMeta = { id: session.pdfInfo.id, filename: session.pdfInfo.filename };
+    const pdfMeta = {
+      id: session.pdfInfo.id,
+      filename: normalisePdfFilename(session.pdfInfo.filename),
+    };
 
     const payload = JSON.stringify({
       pdfInfo: pdfMeta,
@@ -218,7 +225,7 @@ export async function loadSessionAsync(key?: string): Promise<SavedSession | nul
     // Rebuild PDFInfo with blob URLs
     const pdfInfo: PDFInfo = {
       id: meta.pdfInfo.id,
-      filename: meta.pdfInfo.filename,
+      filename: normalisePdfFilename(meta.pdfInfo.filename),
       url: '', // will be set below
       data: pdfData,
     };
@@ -231,7 +238,7 @@ export async function loadSessionAsync(key?: string): Promise<SavedSession | nul
     if (meta.markSchemeInfo) {
       markSchemeInfo = {
         id: meta.markSchemeInfo.id,
-        filename: meta.markSchemeInfo.filename,
+        filename: normalisePdfFilename(meta.markSchemeInfo.filename),
         url: '',
         data: msData,
         featuredPaperId: meta.markSchemeInfo.featuredPaperId,
@@ -285,7 +292,7 @@ export function getAllSavedSessions(): SavedSessionSummary[] {
         if (data.pdfInfo?.filename) {
           sessions.push({
             key: k,
-            filename: data.pdfInfo.filename,
+            filename: normalisePdfFilename(data.pdfInfo.filename),
             category: typeof data.category === 'string' ? data.category : '',
           });
         }

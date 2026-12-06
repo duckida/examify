@@ -37,6 +37,7 @@ export default function UploadPage({ onAddPaper, onRestoreSession, onImport }: P
   const [savedPapers, setSavedPapers] = useState<SavedSessionSummary[]>([]);
   const [categories, setCategories] = useState<string[]>(getCategories);
   const [search, setSearch] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
   const [activeCategory, setActiveCategory] = useState('all');
   const [deleting, setDeleting] = useState<string | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
@@ -185,7 +186,6 @@ export default function UploadPage({ onAddPaper, onRestoreSession, onImport }: P
     <div className="upload-page">
       <div className="featured-papers">
         <h2>Featured Papers</h2>
-        <p className="featured-subtitle">AQA GCSE 2020-2024</p>
         <div className="subject-tabs">
           {(['Biology', 'Chemistry', 'Physics', 'Business'] as const).map(subject => (
             <button
@@ -247,21 +247,41 @@ export default function UploadPage({ onAddPaper, onRestoreSession, onImport }: P
           </svg>
           Add paper
         </button>
-        <p className="add-paper-caption">Add a question paper, then optionally its mark scheme.</p>
 
         {error && <p className="error">{error}</p>}
 
         <div className="saved-papers">
           <div className="saved-papers-header">
             <h2>Saved Papers</h2>
-            <button className="btn-import" onClick={handleImportClick}>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="17 8 12 3 7 8" />
-                <line x1="12" y1="3" x2="12" y2="15" />
-              </svg>
-              Import .examify
-            </button>
+            <div className="saved-papers-actions">
+              {savedPapers.length > 0 && (
+                <button
+                  className={`btn-search-toggle ${searchOpen ? 'active' : ''}`}
+                  onClick={() => {
+                    setSearchOpen(open => {
+                      if (open) setSearch('');
+                      return !open;
+                    });
+                  }}
+                  aria-label={searchOpen ? 'Close search' : 'Search saved papers'}
+                  aria-expanded={searchOpen}
+                  title="Search saved papers"
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <circle cx="11" cy="11" r="8" />
+                    <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                  </svg>
+                </button>
+              )}
+              <button className="btn-import" onClick={handleImportClick}>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="17 8 12 3 7 8" />
+                  <line x1="12" y1="3" x2="12" y2="15" />
+                </svg>
+                Import .examify
+              </button>
+            </div>
           </div>
           <input
             ref={importRef}
@@ -277,29 +297,38 @@ export default function UploadPage({ onAddPaper, onRestoreSession, onImport }: P
 
           {savedPapers.length > 0 && (
             <>
-              <div className="saved-search">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <circle cx="11" cy="11" r="8" />
-                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                </svg>
-                <input
-                  type="text"
-                  placeholder="Search saved papers..."
-                  value={search}
-                  onChange={(e) => {
-                    setSearch(e.target.value);
-                    if (e.target.value && activeCategory !== 'all') setActiveCategory('all');
-                  }}
-                />
-                {search && (
-                  <button className="saved-search-clear" onClick={() => setSearch('')} aria-label="Clear search">
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                      <line x1="18" y1="6" x2="6" y2="18" />
-                      <line x1="6" y1="6" x2="18" y2="18" />
-                    </svg>
-                  </button>
-                )}
-              </div>
+              {searchOpen && (
+                <div className="saved-search">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <circle cx="11" cy="11" r="8" />
+                    <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                  </svg>
+                  <input
+                    type="text"
+                    autoFocus
+                    placeholder="Search saved papers..."
+                    value={search}
+                    onChange={(e) => {
+                      setSearch(e.target.value);
+                      if (e.target.value && activeCategory !== 'all') setActiveCategory('all');
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        setSearch('');
+                        setSearchOpen(false);
+                      }
+                    }}
+                  />
+                  {search && (
+                    <button className="saved-search-clear" onClick={() => setSearch('')} aria-label="Clear search">
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                        <line x1="18" y1="6" x2="6" y2="18" />
+                        <line x1="6" y1="6" x2="18" y2="18" />
+                      </svg>
+                    </button>
+                  )}
+                </div>
+              )}
 
               <div className="saved-category-tabs">
                 <button

@@ -26,14 +26,14 @@ function filenameFromUrl(url: string, fallback: string): string {
   try {
     const path = new URL(url).pathname;
     const name = decodeURIComponent(path.split('/').pop() || '');
-    return name || fallback;
+    return (name || fallback).replace(/%20/gi, ' ');
   } catch {
-    return url.split('/').pop()?.split('?')[0] || fallback;
+    return (url.split('/').pop()?.split('?')[0] || fallback).replace(/%20/gi, ' ');
   }
 }
 
 function displayName(filename: string): string {
-  return filename.replace(/\.pdf$/i, '') || filename;
+  return filename.replace(/%20/gi, ' ').replace(/\.pdf$/i, '') || filename;
 }
 
 function isPdfFile(file: File): boolean {
@@ -158,7 +158,7 @@ export default function AddPaperModal({ categories, onAddCategory, onComplete, o
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [paperFile, setPaperFile] = useState<LoadedFile | null>(null);
   const [paperName, setPaperName] = useState('');
-  const [nameTouched, setNameTouched] = useState(false);
+  const nameTouched = useRef(false);
   const [paperUrl, setPaperUrl] = useState('');
   const [markSchemeFile, setMarkSchemeFile] = useState<LoadedFile | null>(null);
   const [markSchemeUrl, setMarkSchemeUrl] = useState('');
@@ -194,10 +194,10 @@ export default function AddPaperModal({ categories, onAddCategory, onComplete, o
     setBusy('Reading PDF...');
     try {
       const buffer = await file.arrayBuffer();
-      const loaded = { buffer, filename: file.name };
+      const loaded = { buffer, filename: file.name.replace(/%20/gi, ' ') };
       if (target === 'paper') {
         setPaperFile(loaded);
-        if (!nameTouched) setPaperName(displayName(file.name));
+        if (!nameTouched.current) setPaperName(displayName(loaded.filename));
       } else {
         setMarkSchemeFile(loaded);
       }
@@ -224,7 +224,7 @@ export default function AddPaperModal({ categories, onAddCategory, onComplete, o
       const buffer = await fetchPdfBuffer(url);
       const filename = filenameFromUrl(url, 'question-paper.pdf');
       setPaperFile({ buffer, filename });
-      if (!nameTouched) setPaperName(displayName(filename));
+      if (!nameTouched.current) setPaperName(displayName(filename));
       setStep(2);
     } catch (e: any) {
       setError(e.message || 'Failed to load PDF from URL');
@@ -335,15 +335,15 @@ export default function AddPaperModal({ categories, onAddCategory, onComplete, o
         {step === 1 && (
           <>
             <label className="add-paper-name">
-              <span>Paper name</span>
+              <span>Paper name (optional)</span>
               <input
                 type="text"
                 value={paperName}
-                placeholder="e.g. Biology Paper 1"
+                placeholder="Leave blank to use the file name"
                 maxLength={120}
                 onChange={(e) => {
                   setPaperName(e.target.value);
-                  setNameTouched(e.target.value.trim().length > 0);
+                  nameTouched.current = e.target.value.trim().length > 0;
                 }}
               />
             </label>
