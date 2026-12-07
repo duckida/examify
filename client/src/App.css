@@ -466,6 +466,25 @@
   height: 100%;
 }
 
+.storage-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex-shrink: 0;
+  padding: 10px 16px;
+  background: var(--color-warning-light);
+  border-bottom: 1px solid var(--color-warning);
+  color: var(--color-text-primary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.storage-warning svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: var(--color-warning);
+}
+
 /* Toolbar */
 .toolbar {
   display: flex;

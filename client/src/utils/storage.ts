@@ -109,6 +109,12 @@ async function idbSet(key: string, value: string): Promise<void> {
     tx.objectStore(DB_STORE).put(value, key);
     tx.oncomplete = () => { db.close(); resolve(); };
     tx.onerror = () => { db.close(); reject(tx.error); };
+    // Quota failures can surface as an abort without an error event. Without
+    // this the promise would never settle and save failures would go unnoticed.
+    tx.onabort = () => {
+      db.close();
+      reject(tx.error ?? new Error('IndexedDB write aborted'));
+    };
   });
 }
 
@@ -119,6 +125,10 @@ async function idbGet(key: string): Promise<string | undefined> {
     const req = tx.objectStore(DB_STORE).get(key);
     req.onsuccess = () => { db.close(); resolve(req.result); };
     req.onerror = () => { db.close(); reject(req.error); };
+    tx.onabort = () => {
+      db.close();
+      reject(tx.error ?? new Error('IndexedDB read aborted'));
+    };
   });
 }
 
@@ -129,21 +139,59 @@ async function idbDelete(key: string): Promise<void> {
     tx.objectStore(DB_STORE).delete(key);
     tx.oncomplete = () => { db.close(); resolve(); };
     tx.onerror = () => { db.close(); reject(tx.error); };
+    tx.onabort = () => {
+      db.close();
+      reject(tx.error ?? new Error('IndexedDB delete aborted'));
+    };
   });
 }
 
 // --- Save session ---
 
-export function saveSession(session: SavedSession): boolean {
-  try {
-    const key = getStorageKey(session.pdfInfo);
+export type SaveSessionResult =
+  | { ok: true }
+  | { ok: false; reason: 'quota' | 'unavailable'; message: string };
 
-    // Store large base64 data in IndexedDB (async, fire-and-forget)
+const STORAGE_FULL_MESSAGE =
+  "Your device storage is full, so this paper won't be saved automatically. Export it or delete saved papers to free up space.";
+const STORAGE_UNAVAILABLE_MESSAGE =
+  "This paper can't be saved automatically because local storage is unavailable. Export it to keep your work.";
+
+function isQuotaError(error: unknown): boolean {
+  if (!error) return false;
+  const err = error as { name?: string; code?: number; message?: string };
+  return (
+    err.name === 'QuotaExceededError' ||
+    err.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    err.code === 22 ||
+    err.code === 1014 ||
+    /quota/i.test(err.message ?? '')
+  );
+}
+
+// Remember what has already been written to IndexedDB so typing or drawing
+// doesn't rewrite the whole PDF on every state change.
+const writtenPdfData = new Map<string, string>();
+
+async function writeSession(session: SavedSession): Promise<SaveSessionResult> {
+  const key = getStorageKey(session.pdfInfo);
+
+  try {
+    // Write the PDF data first. If this fails we must not leave metadata in
+    // localStorage that points at a paper which can't be opened again.
     if (session.pdfInfo.data) {
-      idbSet(key + ':pdfData', session.pdfInfo.data).catch(() => {});
+      const dataKey = key + ':pdfData';
+      if (writtenPdfData.get(dataKey) !== session.pdfInfo.data) {
+        await idbSet(dataKey, session.pdfInfo.data);
+        writtenPdfData.set(dataKey, session.pdfInfo.data);
+      }
     }
     if (session.markSchemeInfo?.data) {
-      idbSet(key + ':msData', session.markSchemeInfo.data).catch(() => {});
+      const dataKey = key + ':msData';
+      if (writtenPdfData.get(dataKey) !== session.markSchemeInfo.data) {
+        await idbSet(dataKey, session.markSchemeInfo.data);
+        writtenPdfData.set(dataKey, session.markSchemeInfo.data);
+      }
     }
 
     // Store metadata in localStorage (sync)
@@ -172,23 +220,38 @@ export function saveSession(session: SavedSession): boolean {
     });
     localStorage.setItem(key, payload);
     localStorage.setItem(PREFIX + 'lastKey', key);
-    return true;
+    return { ok: true };
   } catch (e) {
     console.warn('Failed to save session:', e);
-    return false;
+    const quota = isQuotaError(e);
+    return {
+      ok: false,
+      reason: quota ? 'quota' : 'unavailable',
+      message: quota ? STORAGE_FULL_MESSAGE : STORAGE_UNAVAILABLE_MESSAGE,
+    };
   }
+}
+
+// Saves are serialised so a slow IndexedDB write can't overwrite newer
+// metadata with an older snapshot.
+let saveQueue: Promise<SaveSessionResult> = Promise.resolve({ ok: true });
+
+export function saveSession(session: SavedSession): Promise<SaveSessionResult> {
+  const next = saveQueue.then(() => writeSession(session), () => writeSession(session));
+  saveQueue = next.catch(() => ({ ok: true }) as SaveSessionResult);
+  return next;
 }
 
 // --- Load session metadata from localStorage (sync) ---
 
 interface SessionMeta {
   key: string;
-  pdfInfo: { id: string; filename: string };
+  pdfInfo: { id: string; filename: string; data?: string };
   totalPages: number;
   currentPage: number;
   annotations: Record<number, PageAnnotations>;
   marks: MarkRecord[];
-  markSchemeInfo: { id: string; filename: string; featuredPaperId?: string } | null;
+  markSchemeInfo: { id: string; filename: string; featuredPaperId?: string; data?: string } | null;
   markSchemeTotalPages: number;
   parsedMarkSchemeText: string | null;
   category?: string;
@@ -216,11 +279,32 @@ export async function loadSessionAsync(key?: string): Promise<SavedSession | nul
   if (!meta) return null;
 
   try {
-    // Load base64 data from IndexedDB
-    const [pdfData, msData] = await Promise.all([
+    // Load base64 data from IndexedDB. Sessions saved by older builds kept the
+    // PDF data in localStorage, so fall back to it and migrate it across.
+    const [storedPdfData, storedMsData] = await Promise.all([
       idbGet(storageKey + ':pdfData'),
       meta.markSchemeInfo ? idbGet(storageKey + ':msData') : Promise.resolve(undefined),
     ]);
+    const pdfData = storedPdfData ?? meta.pdfInfo.data;
+    const msData = storedMsData ?? meta.markSchemeInfo?.data;
+
+    if (!pdfData) return null;
+    if (!storedPdfData) {
+      await idbSet(storageKey + ':pdfData', pdfData)
+        .then(() => writtenPdfData.set(storageKey + ':pdfData', pdfData))
+        .catch(() => {});
+    } else {
+      writtenPdfData.set(storageKey + ':pdfData', storedPdfData);
+    }
+    if (msData) {
+      if (storedMsData) {
+        writtenPdfData.set(storageKey + ':msData', storedMsData);
+      } else {
+        await idbSet(storageKey + ':msData', msData)
+          .then(() => writtenPdfData.set(storageKey + ':msData', msData))
+          .catch(() => {});
+      }
+    }
 
     // Rebuild PDFInfo with blob URLs
     const pdfInfo: PDFInfo = {
@@ -229,7 +313,7 @@ export async function loadSessionAsync(key?: string): Promise<SavedSession | nul
       url: '', // will be set below
       data: pdfData,
     };
-    if (pdfData) {
+    {
       const blob = new Blob([Uint8Array.from(atob(pdfData), c => c.charCodeAt(0))], { type: 'application/pdf' });
       pdfInfo.url = URL.createObjectURL(blob);
     }
@@ -306,6 +390,8 @@ export function getAllSavedSessions(): SavedSessionSummary[] {
 
 export async function deleteSession(key: string): Promise<void> {
   localStorage.removeItem(key);
+  writtenPdfData.delete(key + ':pdfData');
+  writtenPdfData.delete(key + ':msData');
   await idbDelete(key + ':pdfData').catch(() => {});
   await idbDelete(key + ':msData').catch(() => {});
 }

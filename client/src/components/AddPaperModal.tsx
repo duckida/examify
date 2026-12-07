@@ -7,7 +7,7 @@ export interface NewPaperPayload {
   totalPages: number;
   markSchemeInfo: PDFInfo | null;
   markSchemeTotalPages: number;
-  category: string;
+  category?: string;
 }
 
 interface Props {
@@ -174,10 +174,6 @@ export default function AddPaperModal({ categories, onAddCategory, onComplete, o
   }, [addingCategory]);
 
   useEffect(() => {
-    if (step === 3 && categories.length === 0) setAddingCategory(true);
-  }, [step, categories.length]);
-
-  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !busy) onClose();
     };
@@ -285,10 +281,6 @@ export default function AddPaperModal({ categories, onAddCategory, onComplete, o
       setError('Select a paper first');
       return;
     }
-    if (!category) {
-      setError('Select a category to start the paper');
-      return;
-    }
 
     setBusy('Preparing your paper...');
     try {
@@ -304,7 +296,7 @@ export default function AddPaperModal({ categories, onAddCategory, onComplete, o
         totalPages,
         markSchemeInfo,
         markSchemeTotalPages,
-        category,
+        category: category.trim() || undefined,
       });
     } catch (e: any) {
       setError(e.message || 'Failed to prepare paper');
@@ -312,7 +304,7 @@ export default function AddPaperModal({ categories, onAddCategory, onComplete, o
     }
   };
 
-  const tone = step === 1 ? 'Add paper' : step === 2 ? 'Add mark scheme (optional)' : 'Select category';
+  const tone = step === 1 ? 'Add paper' : step === 2 ? 'Add mark scheme (optional)' : 'Select category (optional)';
 
   return (
     <div className="modal-backdrop" onClick={() => { if (!busy) onClose(); }}>
@@ -387,7 +379,10 @@ export default function AddPaperModal({ categories, onAddCategory, onComplete, o
                   key={c}
                   type="button"
                   className={`category-chip ${category === c ? 'active' : ''}`}
-                  onClick={() => { setCategory(c); setError(null); }}
+                  onClick={() => {
+                    setCategory(prev => (prev === c ? '' : c));
+                    setError(null);
+                  }}
                 >
                   {c}
                 </button>
@@ -469,9 +464,9 @@ export default function AddPaperModal({ categories, onAddCategory, onComplete, o
               type="button"
               className="btn-primary add-paper-next"
               onClick={startPaper}
-              disabled={!!busy || !category}
+              disabled={!!busy}
             >
-              Start paper
+              {category ? 'Next' : 'Skip'}
             </button>
           )}
         </div>

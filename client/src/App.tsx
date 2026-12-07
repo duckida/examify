@@ -59,6 +59,7 @@ export default function App() {
   const [parsedMarkSchemeText, setParsedMarkSchemeText] = useState<string | null>(null);
   const [parsingMarkScheme, setParsingMarkScheme] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
+  const [saveWarning, setSaveWarning] = useState<string | null>(null);
 
   // Apply dark mode class and update theme-color meta tag
   useEffect(() => {
@@ -92,6 +93,7 @@ export default function App() {
   const pdfUrlRef = useRef<string | null>(null);
   const msUrlRef = useRef<string | null>(null);
   const parseAbortRef = useRef<AbortController | null>(null);
+  const saveRequestRef = useRef(0);
 
   // Handle /import?qp=...&ms=... route
   useEffect(() => {
@@ -221,7 +223,12 @@ export default function App() {
 
   // Auto-save session whenever key state changes (skip while loading initial state)
   useEffect(() => {
-    if (loading || !pdfInfo) return;
+    if (loading || !pdfInfo) {
+      setSaveWarning(null);
+      return;
+    }
+    const requestId = ++saveRequestRef.current;
+    let cancelled = false;
     saveSession({
       pdfInfo,
       totalPages,
@@ -232,7 +239,11 @@ export default function App() {
       markSchemeTotalPages,
       parsedMarkSchemeText,
       category: paperCategory,
+    }).then(result => {
+      if (cancelled || requestId !== saveRequestRef.current) return;
+      setSaveWarning(result.ok ? null : result.message);
     });
+    return () => { cancelled = true; };
   }, [loading, pdfInfo, totalPages, currentPage, annotations, marks, markSchemeInfo, markSchemeTotalPages, parsedMarkSchemeText, paperCategory]);
 
   // Re-trigger parse on reload if mark scheme exists but text is missing
@@ -552,6 +563,7 @@ export default function App() {
       onRetryParse={retryParse}
       darkMode={darkMode}
       onDarkModeChange={handleDarkModeChange}
+      saveWarning={saveWarning}
     />
   );
 }
