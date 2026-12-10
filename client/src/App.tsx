@@ -9,6 +9,7 @@ import {
   clearLastSessionKey,
   loadSettings,
   saveSetting,
+  recordAiUsage,
   type SavedSession,
 } from './utils/storage';
 import { arrayBufferToBase64, getPDFPageCountFromBuffer } from './utils/pdf';
@@ -304,6 +305,7 @@ export default function App() {
         }
       }
 
+      void recordAiUsage(aiProvider, 'parse');
       const data = await runJob<{ text: string }>('parse', {
         markSchemePdf: info.data,
         aiProvider,
@@ -484,6 +486,7 @@ export default function App() {
       setMarkError(null);
       track('mark_requested', { provider: aiProvider });
       try {
+        void recordAiUsage(aiProvider, 'mark');
         const result = await runJob<MarkResult>('mark', {
           image: imageBase64,
           pageText,

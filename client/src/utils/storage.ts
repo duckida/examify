@@ -51,6 +51,15 @@ export interface AppSettings {
   enableReasoning: boolean;
   /** null when the user has never chosen a theme explicitly. */
   darkMode: 'light' | 'dark' | null;
+  /**
+   * The provider a real AI job (mark/parse) was last sent to, which may
+   * differ from the currently selected `aiProvider` if the user changed the
+   * setting afterwards without running anything. Null until a job runs.
+   */
+  lastAiProvider: 'free' | 'hackclub' | null;
+  /** Epoch ms of the last AI job attempt, or null if none has run yet. */
+  lastAiUsedAt: number | null;
+  lastAiJobKind: 'mark' | 'parse' | null;
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -60,6 +69,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   parsingModel: '',
   enableReasoning: true,
   darkMode: null,
+  lastAiProvider: null,
+  lastAiUsedAt: null,
+  lastAiJobKind: null,
 };
 
 // --- IndexedDB plumbing ---
@@ -254,14 +266,18 @@ export async function ensureCategory(name: string): Promise<string[]> {
 export async function loadSettings(): Promise<AppSettings> {
   const settings: AppSettings = { ...DEFAULT_SETTINGS };
   try {
-    const [provider, apiKey, marking, parsing, reasoning, dark] = await Promise.all([
-      idbGet(SETTING_PREFIX + 'aiProvider'),
-      idbGet(SETTING_PREFIX + 'hackClubApiKey'),
-      idbGet(SETTING_PREFIX + 'markingModel'),
-      idbGet(SETTING_PREFIX + 'parsingModel'),
-      idbGet(SETTING_PREFIX + 'enableReasoning'),
-      idbGet(SETTING_PREFIX + 'darkMode'),
-    ]);
+    const [provider, apiKey, marking, parsing, reasoning, dark, lastProvider, lastUsedAt, lastKind] =
+      await Promise.all([
+        idbGet(SETTING_PREFIX + 'aiProvider'),
+        idbGet(SETTING_PREFIX + 'hackClubApiKey'),
+        idbGet(SETTING_PREFIX + 'markingModel'),
+        idbGet(SETTING_PREFIX + 'parsingModel'),
+        idbGet(SETTING_PREFIX + 'enableReasoning'),
+        idbGet(SETTING_PREFIX + 'darkMode'),
+        idbGet(SETTING_PREFIX + 'lastAiProvider'),
+        idbGet(SETTING_PREFIX + 'lastAiUsedAt'),
+        idbGet(SETTING_PREFIX + 'lastAiJobKind'),
+      ]);
 
     if (provider === 'hackclub' || provider === 'free') settings.aiProvider = provider;
     if (apiKey != null) settings.hackClubApiKey = apiKey;
@@ -269,6 +285,12 @@ export async function loadSettings(): Promise<AppSettings> {
     if (parsing != null) settings.parsingModel = parsing;
     if (reasoning != null) settings.enableReasoning = reasoning !== 'false';
     if (dark === 'light' || dark === 'dark') settings.darkMode = dark;
+    if (lastProvider === 'hackclub' || lastProvider === 'free') {
+      settings.lastAiProvider = lastProvider;
+    }
+    const lastUsed = lastUsedAt != null ? Number(lastUsedAt) : NaN;
+    if (Number.isFinite(lastUsed) && lastUsed > 0) settings.lastAiUsedAt = lastUsed;
+    if (lastKind === 'mark' || lastKind === 'parse') settings.lastAiJobKind = lastKind;
   } catch {
     // Fall back to defaults when IndexedDB is unavailable.
   }
@@ -284,6 +306,22 @@ export async function saveSetting<K extends keyof AppSettings>(
   } catch (e) {
     console.warn(`Failed to save setting "${key}":`, e);
   }
+}
+
+/**
+ * Records that an AI job is being sent to `provider` right now, so the
+ * debug panel can report the last provider actually used (as opposed to
+ * the one merely selected in settings). Best-effort: never throws.
+ */
+export async function recordAiUsage(
+  provider: 'free' | 'hackclub',
+  kind: 'mark' | 'parse',
+): Promise<void> {
+  await Promise.all([
+    saveSetting('lastAiProvider', provider),
+    saveSetting('lastAiUsedAt', Date.now()),
+    saveSetting('lastAiJobKind', kind),
+  ]);
 }
 
 // --- Session keys ---
@@ -550,4 +588,161 @@ export async function deleteSession(key: string): Promise<void> {
 
 export async function clearLastSessionKey(): Promise<void> {
   await idbDelete(LAST_KEY).catch(() => {});
+}
+
+// --- Debug storage stats (Shift+Alt+D panel) ---
+
+export interface DebugPaperStat {
+  key: string;
+  filename: string;
+  category: string;
+  /** Decoded size of the question-paper PDF held in IndexedDB. */
+  pdfBytes: number;
+  /** Decoded size of the mark-scheme PDF, 0 when the paper has none. */
+  markSchemeBytes: number;
+  /** Size of the metadata entry (annotations, marks, parsed mark scheme…). */
+  metaBytes: number;
+  totalPages: number;
+  marksCount: number;
+  hasParsedMarkScheme: boolean;
+}
+
+export interface DebugStorageStats {
+  /** Per-paper breakdown, largest first. */
+  papers: DebugPaperStat[];
+  paperCount: number;
+  totalPages: number;
+  totalMarks: number;
+  categoryCount: number;
+  categories: string[];
+  pdfBytes: number;
+  markSchemeBytes: number;
+  metaBytes: number;
+  /** Settings, category list, last-session pointer and any other keys. */
+  otherBytes: number;
+  /** pdfBytes + markSchemeBytes + metaBytes + otherBytes (approximate). */
+  totalBytes: number;
+  /** `:pdfData`/`:msData` entries whose session metadata is gone. */
+  orphanedEntries: number;
+  orphanedBytes: number;
+  hasLastSession: boolean;
+}
+
+/** Decoded byte size of a base64 string, without actually decoding it. */
+function base64DecodedBytes(value: string): number {
+  const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((value.length * 3) / 4) - padding);
+}
+
+function utf8Bytes(value: string): number {
+  return new TextEncoder().encode(value).length;
+}
+
+/**
+ * Walks every key in the Examify IndexedDB store and totals up where the
+ * bytes go. Sizes are approximate: PDFs report their decoded size (what
+ * the file actually weighs), text entries their UTF-8 length. IndexedDB's
+ * own on-disk overhead is not included — use `navigator.storage.estimate()`
+ * for the origin quota side.
+ */
+export async function getDebugStorageStats(): Promise<DebugStorageStats> {
+  const keys = await idbKeys();
+  const values = new Map<string, string>();
+  await Promise.all(
+    keys.map(async key => {
+      const value = await idbGet(key).catch(() => undefined);
+      if (typeof value === 'string') values.set(key, value);
+    }),
+  );
+
+  const papers: DebugPaperStat[] = [];
+  let otherBytes = 0;
+  let orphanedEntries = 0;
+  let orphanedBytes = 0;
+
+  for (const key of keys) {
+    const value = values.get(key);
+    if (value == null) continue;
+
+    if (key.endsWith(':pdfData') || key.endsWith(':msData')) {
+      // Counted under their paper below; anything left over at the end is
+      // an orphan (its metadata entry was deleted but the PDF was not).
+      continue;
+    }
+
+    if (isSessionMetaKey(key)) {
+      let filename = '(unreadable)';
+      let category = '';
+      let totalPages = 0;
+      let marksCount = 0;
+      let hasParsedMarkScheme = false;
+      try {
+        const data = JSON.parse(value);
+        if (typeof data?.pdfInfo?.filename === 'string') {
+          filename = normalisePdfFilename(data.pdfInfo.filename);
+        }
+        if (typeof data?.category === 'string') category = data.category;
+        if (typeof data?.totalPages === 'number') totalPages = data.totalPages;
+        if (Array.isArray(data?.marks)) marksCount = data.marks.length;
+        hasParsedMarkScheme =
+          typeof data?.parsedMarkSchemeText === 'string' && data.parsedMarkSchemeText.length > 0;
+      } catch {
+        // Keep the defaults; metaBytes below still reflects the raw entry.
+      }
+      const pdfData = values.get(key + ':pdfData');
+      const msData = values.get(key + ':msData');
+      papers.push({
+        key,
+        filename,
+        category,
+        pdfBytes: pdfData != null ? base64DecodedBytes(pdfData) : 0,
+        markSchemeBytes: msData != null ? base64DecodedBytes(msData) : 0,
+        metaBytes: utf8Bytes(value),
+        totalPages,
+        marksCount,
+        hasParsedMarkScheme,
+      });
+      continue;
+    }
+
+    otherBytes += utf8Bytes(value);
+  }
+
+  const paperKeys = new Set(papers.map(p => p.key));
+  for (const key of keys) {
+    if (!key.endsWith(':pdfData') && !key.endsWith(':msData')) continue;
+    const baseKey = key.replace(/:(pdfData|msData)$/, '');
+    if (paperKeys.has(baseKey)) continue;
+    const value = values.get(key);
+    orphanedEntries += 1;
+    orphanedBytes += value != null ? base64DecodedBytes(value) : 0;
+  }
+
+  const categories = await getCategories().catch(() => [] as string[]);
+  const pdfBytes = papers.reduce((sum, p) => sum + p.pdfBytes, 0);
+  const markSchemeBytes = papers.reduce((sum, p) => sum + p.markSchemeBytes, 0);
+  const metaBytes = papers.reduce((sum, p) => sum + p.metaBytes, 0);
+
+  papers.sort(
+    (a, b) =>
+      b.pdfBytes + b.markSchemeBytes + b.metaBytes -
+      (a.pdfBytes + a.markSchemeBytes + a.metaBytes),
+  );
+
+  return {
+    papers,
+    paperCount: papers.length,
+    totalPages: papers.reduce((sum, p) => sum + p.totalPages, 0),
+    totalMarks: papers.reduce((sum, p) => sum + p.marksCount, 0),
+    categoryCount: categories.length,
+    categories,
+    pdfBytes,
+    markSchemeBytes,
+    metaBytes,
+    otherBytes,
+    totalBytes: pdfBytes + markSchemeBytes + metaBytes + otherBytes + orphanedBytes,
+    orphanedEntries,
+    orphanedBytes,
+    hasLastSession: values.has(LAST_KEY),
+  };
 }

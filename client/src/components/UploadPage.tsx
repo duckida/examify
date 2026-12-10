@@ -13,6 +13,7 @@ import { arrayBufferToBase64, getPDFPageCountFromBuffer } from '../utils/pdf';
 import { track } from '../utils/analytics';
 import { FEATURED_PAPERS, SUBJECT_COLORS, type FeaturedPaper } from '../data/featuredPapers';
 import AddPaperModal, { type NewPaperPayload } from './AddPaperModal';
+import DebugPanel from './DebugPanel';
 
 interface Props {
   onAddPaper: (paper: NewPaperPayload) => void;
@@ -44,7 +45,23 @@ export default function UploadPage({ onAddPaper, onRestoreSession, onImport }: P
   const [activeSubject, setActiveSubject] = useState<'Biology' | 'Chemistry' | 'Physics' | 'Business'>('Biology');
   const [loadingPaper, setLoadingPaper] = useState<string | null>(null);
   const [showAddPaper, setShowAddPaper] = useState(false);
+  const [showDebug, setShowDebug] = useState(false);
   const importRef = useRef<HTMLInputElement>(null);
+
+  // Shift+Alt+D toggles the debug panel on the homescreen. Match on
+  // `e.code` as well as `e.key`: with Alt held, macOS Option turns the
+  // D key into a special character (e.g. Í), so `e.key` alone misses it.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const isD = e.code === 'KeyD' || e.key.toLowerCase() === 'd';
+      if (isD && e.shiftKey && e.altKey && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        setShowDebug(open => !open);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const handleImportClick = () => importRef.current?.click();
 
@@ -450,6 +467,8 @@ export default function UploadPage({ onAddPaper, onRestoreSession, onImport }: P
           </div>
         </div>
       </div>
+
+      {showDebug && <DebugPanel onClose={() => setShowDebug(false)} />}
 
       {showAddPaper && (
         <AddPaperModal
