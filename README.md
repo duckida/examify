@@ -12,3 +12,9 @@ Examify uses Vite and has a server (proxying requests to the AI) and a client (w
 Requests are sent either to the free AI provider or if the user has provided a key, Hack Club AI.
 
 ## screenshots
+<img width="1470" height="835" alt="image" src="https://github.com/user-attachments/assets/391399fc-97f0-464d-9f0e-47706b148dcc" />
+
+<img width="1052" height="709" alt="image" src="https://github.com/user-attachments/assets/7e83e977-c2c6-4fce-b5ef-b18170a4f0f6" />
+
+## ai disclosure
+Examify was coded entirely using agentic tools, but with complete human oversight. This readme was written by hand!
