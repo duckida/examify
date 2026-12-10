@@ -35,7 +35,7 @@ function bufferToPDFInfo(buffer: ArrayBuffer, filename: string): PDFInfo {
 export default function UploadPage({ onAddPaper, onRestoreSession, onImport }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [savedPapers, setSavedPapers] = useState<SavedSessionSummary[]>([]);
-  const [categories, setCategories] = useState<string[]>(getCategories);
+  const [categories, setCategories] = useState<string[]>([]);
   const [search, setSearch] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [activeCategory, setActiveCategory] = useState('all');
@@ -49,12 +49,18 @@ export default function UploadPage({ onAddPaper, onRestoreSession, onImport }: P
   const handleImportClick = () => importRef.current?.click();
 
   useEffect(() => {
-    setSavedPapers(getAllSavedSessions());
-    setCategories(getCategories());
+    let cancelled = false;
+    (async () => {
+      const [papers, cats] = await Promise.all([getAllSavedSessions(), getCategories()]);
+      if (cancelled) return;
+      setSavedPapers(papers);
+      setCategories(cats);
+    })();
+    return () => { cancelled = true; };
   }, []);
 
-  const handleAddCategory = (name: string) => {
-    setCategories(ensureCategory(name));
+  const handleAddCategory = async (name: string) => {
+    setCategories(await ensureCategory(name));
   };
 
   const handleReopen = async (key: string) => {
@@ -115,7 +121,7 @@ export default function UploadPage({ onAddPaper, onRestoreSession, onImport }: P
         msBuffer ? getPDFPageCountFromBuffer(msBuffer) : Promise.resolve(0),
       ]);
 
-      setCategories(ensureCategory(paper.subject));
+      setCategories(await ensureCategory(paper.subject));
 
       const msInfo = msBuffer
         ? { ...bufferToPDFInfo(msBuffer, msFilename), featuredPaperId: paper.id }

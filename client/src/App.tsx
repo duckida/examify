@@ -3,7 +3,14 @@ import type { PDFInfo, PageAnnotations, MarkResult, MarkRecord } from './types';
 import UploadPage from './components/UploadPage';
 import PDFViewer from './components/PDFViewer';
 import type { NewPaperPayload } from './components/AddPaperModal';
-import { saveSession, loadSessionAsync, clearLastSessionKey, type SavedSession } from './utils/storage';
+import {
+  saveSession,
+  loadSessionAsync,
+  clearLastSessionKey,
+  loadSettings,
+  saveSetting,
+  type SavedSession,
+} from './utils/storage';
 import { arrayBufferToBase64, getPDFPageCountFromBuffer } from './utils/pdf';
 import { track } from './utils/analytics';
 import { runJob, JobError } from './utils/jobs';
@@ -34,32 +41,21 @@ export default function App() {
   const [marks, setMarks] = useState<MarkRecord[]>([]);
   const [marking, setMarking] = useState(false);
   const [markError, setMarkError] = useState<string | null>(null);
-  const [aiProvider, setAiProvider] = useState<'free' | 'hackclub'>(
-    () => (localStorage.getItem('aiProvider') as 'free' | 'hackclub') || 'free',
-  );
-  const [hackClubApiKey, setHackClubApiKey] = useState(
-    () => localStorage.getItem('hackClubApiKey') || '',
-  );
-  const [markingModel, setMarkingModel] = useState(
-    () => localStorage.getItem('markingModel') || '',
-  );
-  const [parsingModel, setParsingModel] = useState(
-    () => localStorage.getItem('parsingModel') || '',
-  );
-  const [enableReasoning, setEnableReasoning] = useState(
-    () => localStorage.getItem('enableReasoning') !== 'false',
-  );
+  const [aiProvider, setAiProvider] = useState<'free' | 'hackclub'>('free');
+  const [hackClubApiKey, setHackClubApiKey] = useState('');
+  const [markingModel, setMarkingModel] = useState('');
+  const [parsingModel, setParsingModel] = useState('');
+  const [enableReasoning, setEnableReasoning] = useState(true);
   const [darkMode, setDarkMode] = useState<'light' | 'dark'>(
-    () => {
-      const saved = localStorage.getItem('darkMode');
-      if (saved === 'light' || saved === 'dark') return saved;
-      return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-    },
+    () => (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),
   );
   const [parsedMarkSchemeText, setParsedMarkSchemeText] = useState<string | null>(null);
   const [parsingMarkScheme, setParsingMarkScheme] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
   const [saveWarning, setSaveWarning] = useState<string | null>(null);
+  // Whether the user has explicitly chosen a theme. Until they do, follow the
+  // OS preference.
+  const explicitThemeRef = useRef<'light' | 'dark' | null>(null);
 
   // Apply dark mode class and update theme-color meta tag
   useEffect(() => {
@@ -73,11 +69,29 @@ export default function App() {
     if (meta) meta.setAttribute('content', darkMode === 'dark' ? '#111111' : '#FEE500');
   }, [darkMode]);
 
+  // Load persisted settings (stored in IndexedDB) once on mount.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const settings = await loadSettings();
+      if (cancelled) return;
+      setAiProvider(settings.aiProvider);
+      setHackClubApiKey(settings.hackClubApiKey);
+      setMarkingModel(settings.markingModel);
+      setParsingModel(settings.parsingModel);
+      setEnableReasoning(settings.enableReasoning);
+      if (settings.darkMode) {
+        explicitThemeRef.current = settings.darkMode;
+        setDarkMode(settings.darkMode);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
   useEffect(() => {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const handler = (e: MediaQueryListEvent) => {
-      const saved = localStorage.getItem('darkMode');
-      if (!saved) {
+      if (!explicitThemeRef.current) {
         setDarkMode(e.matches ? 'dark' : 'light');
       }
     };
@@ -87,7 +101,8 @@ export default function App() {
 
   const handleDarkModeChange = useCallback((mode: 'light' | 'dark') => {
     setDarkMode(mode);
-    localStorage.setItem('darkMode', mode);
+    explicitThemeRef.current = mode;
+    void saveSetting('darkMode', mode);
   }, []);
 
   const pdfUrlRef = useRef<string | null>(null);
@@ -372,7 +387,7 @@ export default function App() {
     if (parseAbortRef.current) parseAbortRef.current.abort();
     pdfUrlRef.current = null;
     msUrlRef.current = null;
-    clearLastSessionKey();
+    void clearLastSessionKey();
     setPDFInfo(null);
     setMarkSchemeInfo(null);
     setMarkSchemeTotalPages(0);
@@ -536,26 +551,26 @@ export default function App() {
       hackClubApiKey={hackClubApiKey}
       onAiProviderChange={(p) => {
         setAiProvider(p);
-        localStorage.setItem('aiProvider', p);
+        void saveSetting('aiProvider', p);
       }}
       onHackClubApiKeyChange={(key) => {
         setHackClubApiKey(key);
-        localStorage.setItem('hackClubApiKey', key);
+        void saveSetting('hackClubApiKey', key);
       }}
       markingModel={markingModel}
       parsingModel={parsingModel}
       onMarkingModelChange={(m) => {
         setMarkingModel(m);
-        localStorage.setItem('markingModel', m);
+        void saveSetting('markingModel', m);
       }}
       onParsingModelChange={(m) => {
         setParsingModel(m);
-        localStorage.setItem('parsingModel', m);
+        void saveSetting('parsingModel', m);
       }}
       enableReasoning={enableReasoning}
       onEnableReasoningChange={(v) => {
         setEnableReasoning(v);
-        localStorage.setItem('enableReasoning', String(v));
+        void saveSetting('enableReasoning', v);
       }}
       parsedMarkSchemeText={parsedMarkSchemeText}
       parsingMarkScheme={parsingMarkScheme}

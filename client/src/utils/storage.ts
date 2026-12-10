@@ -5,8 +5,21 @@ const DB_NAME = 'examify';
 const DB_VERSION = 1;
 const DB_STORE = 'pdfs';
 const CATEGORIES_KEY = PREFIX + 'categories';
+const LAST_KEY = PREFIX + 'lastKey';
+const MIGRATION_FLAG = PREFIX + 'idbMigrated';
+const SETTING_PREFIX = 'setting:';
 // Categories that older builds silently created for every user.
 const LEGACY_DEFAULT_CATEGORIES = ['maths', 'physics'];
+// Settings that older builds kept in localStorage. These are migrated into
+// IndexedDB on first load and namespaced under SETTING_PREFIX.
+const LEGACY_SETTING_KEYS = [
+  'aiProvider',
+  'hackClubApiKey',
+  'markingModel',
+  'parsingModel',
+  'enableReasoning',
+  'darkMode',
+] as const;
 
 function normalisePdfFilename(name: string): string {
   return name.replace(/%20/gi, ' ');
@@ -30,11 +43,171 @@ export interface SavedSessionSummary {
   category: string;
 }
 
+export interface AppSettings {
+  aiProvider: 'free' | 'hackclub';
+  hackClubApiKey: string;
+  markingModel: string;
+  parsingModel: string;
+  enableReasoning: boolean;
+  /** null when the user has never chosen a theme explicitly. */
+  darkMode: 'light' | 'dark' | null;
+}
+
+const DEFAULT_SETTINGS: AppSettings = {
+  aiProvider: 'free',
+  hackClubApiKey: '',
+  markingModel: '',
+  parsingModel: '',
+  enableReasoning: true,
+  darkMode: null,
+};
+
+// --- IndexedDB plumbing ---
+
+function openDB(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(DB_STORE)) {
+        db.createObjectStore(DB_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+// Low-level helpers: these deliberately skip the migration gate so the
+// migration itself can use them without recursing.
+async function idbSetRaw(key: string, value: string): Promise<void> {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(DB_STORE, 'readwrite');
+    tx.objectStore(DB_STORE).put(value, key);
+    tx.oncomplete = () => { db.close(); resolve(); };
+    tx.onerror = () => { db.close(); reject(tx.error); };
+    // Quota failures can surface as an abort without an error event. Without
+    // this the promise would never settle and save failures would go unnoticed.
+    tx.onabort = () => {
+      db.close();
+      reject(tx.error ?? new Error('IndexedDB write aborted'));
+    };
+  });
+}
+
+async function idbGetRaw(key: string): Promise<string | undefined> {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(DB_STORE, 'readonly');
+    const req = tx.objectStore(DB_STORE).get(key);
+    req.onsuccess = () => { db.close(); resolve(req.result); };
+    req.onerror = () => { db.close(); reject(req.error); };
+    tx.onabort = () => {
+      db.close();
+      reject(tx.error ?? new Error('IndexedDB read aborted'));
+    };
+  });
+}
+
+async function idbDeleteRaw(key: string): Promise<void> {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(DB_STORE, 'readwrite');
+    tx.objectStore(DB_STORE).delete(key);
+    tx.oncomplete = () => { db.close(); resolve(); };
+    tx.onerror = () => { db.close(); reject(tx.error); };
+    tx.onabort = () => {
+      db.close();
+      reject(tx.error ?? new Error('IndexedDB delete aborted'));
+    };
+  });
+}
+
+async function idbKeysRaw(): Promise<string[]> {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(DB_STORE, 'readonly');
+    const req = tx.objectStore(DB_STORE).getAllKeys();
+    req.onsuccess = () => { db.close(); resolve(req.result as string[]); };
+    req.onerror = () => { db.close(); reject(req.error); };
+    tx.onabort = () => {
+      db.close();
+      reject(tx.error ?? new Error('IndexedDB key listing aborted'));
+    };
+  });
+}
+
+// --- Legacy localStorage migration ---
+
+async function migrateLegacyStorage(): Promise<void> {
+  try {
+    if (await idbGetRaw(MIGRATION_FLAG)) return;
+  } catch {
+    // IndexedDB is unavailable — nothing we can migrate to.
+    return;
+  }
+
+  try {
+    const legacySettings = new Set<string>(LEGACY_SETTING_KEYS);
+    const writes: Array<[string, string]> = [];
+    const removals: string[] = [];
+
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      if (!key.startsWith(PREFIX) && !legacySettings.has(key)) continue;
+
+      const value = localStorage.getItem(key);
+      if (value != null) {
+        const target = legacySettings.has(key) ? SETTING_PREFIX + key : key;
+        writes.push([target, value]);
+      }
+      removals.push(key);
+    }
+
+    for (const [key, value] of writes) {
+      await idbSetRaw(key, value);
+    }
+    await idbSetRaw(MIGRATION_FLAG, '1');
+    for (const key of removals) localStorage.removeItem(key);
+  } catch (e) {
+    console.warn('Failed to migrate legacy storage to IndexedDB:', e);
+  }
+}
+
+let readyPromise: Promise<void> | null = null;
+
+function ready(): Promise<void> {
+  if (!readyPromise) readyPromise = migrateLegacyStorage();
+  return readyPromise;
+}
+
+async function idbSet(key: string, value: string): Promise<void> {
+  await ready();
+  return idbSetRaw(key, value);
+}
+
+async function idbGet(key: string): Promise<string | undefined> {
+  await ready();
+  return idbGetRaw(key);
+}
+
+async function idbDelete(key: string): Promise<void> {
+  await ready();
+  return idbDeleteRaw(key);
+}
+
+async function idbKeys(): Promise<string[]> {
+  await ready();
+  return idbKeysRaw();
+}
+
 // --- Categories ---
 
-export function getCategories(): string[] {
+export async function getCategories(): Promise<string[]> {
   try {
-    const raw = localStorage.getItem(CATEGORIES_KEY);
+    const raw = await idbGet(CATEGORIES_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -57,7 +230,7 @@ export function getCategories(): string[] {
       categories[1].toLowerCase() === LEGACY_DEFAULT_CATEGORIES[1];
     if (seededLegacyDefaults) {
       categories = categories.slice(2);
-      localStorage.setItem(CATEGORIES_KEY, JSON.stringify(categories));
+      await idbSet(CATEGORIES_KEY, JSON.stringify(categories));
     }
 
     return categories;
@@ -66,15 +239,54 @@ export function getCategories(): string[] {
   }
 }
 
-export function ensureCategory(name: string): string[] {
+export async function ensureCategory(name: string): Promise<string[]> {
   const trimmed = name.trim();
-  const categories = getCategories();
+  const categories = await getCategories();
   if (trimmed && !categories.some(c => c.toLowerCase() === trimmed.toLowerCase())) {
     categories.push(trimmed);
-    localStorage.setItem(CATEGORIES_KEY, JSON.stringify(categories));
+    await idbSet(CATEGORIES_KEY, JSON.stringify(categories)).catch(() => {});
   }
   return categories;
 }
+
+// --- Settings ---
+
+export async function loadSettings(): Promise<AppSettings> {
+  const settings: AppSettings = { ...DEFAULT_SETTINGS };
+  try {
+    const [provider, apiKey, marking, parsing, reasoning, dark] = await Promise.all([
+      idbGet(SETTING_PREFIX + 'aiProvider'),
+      idbGet(SETTING_PREFIX + 'hackClubApiKey'),
+      idbGet(SETTING_PREFIX + 'markingModel'),
+      idbGet(SETTING_PREFIX + 'parsingModel'),
+      idbGet(SETTING_PREFIX + 'enableReasoning'),
+      idbGet(SETTING_PREFIX + 'darkMode'),
+    ]);
+
+    if (provider === 'hackclub' || provider === 'free') settings.aiProvider = provider;
+    if (apiKey != null) settings.hackClubApiKey = apiKey;
+    if (marking != null) settings.markingModel = marking;
+    if (parsing != null) settings.parsingModel = parsing;
+    if (reasoning != null) settings.enableReasoning = reasoning !== 'false';
+    if (dark === 'light' || dark === 'dark') settings.darkMode = dark;
+  } catch {
+    // Fall back to defaults when IndexedDB is unavailable.
+  }
+  return settings;
+}
+
+export async function saveSetting<K extends keyof AppSettings>(
+  key: K,
+  value: AppSettings[K],
+): Promise<void> {
+  try {
+    await idbSet(SETTING_PREFIX + key, value == null ? '' : String(value));
+  } catch (e) {
+    console.warn(`Failed to save setting "${key}":`, e);
+  }
+}
+
+// --- Session keys ---
 
 function getStorageKey(pdfInfo: PDFInfo): string {
   if (pdfInfo.id) {
@@ -84,66 +296,6 @@ function getStorageKey(pdfInfo: PDFInfo): string {
     return PREFIX + 'pdf_' + btoa(pdfInfo.data.slice(0, 64)).replace(/[/+=]/g, '_');
   }
   return PREFIX + 'unknown';
-}
-
-// --- IndexedDB helpers for large PDF data ---
-
-function openDB(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(DB_STORE)) {
-        db.createObjectStore(DB_STORE);
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-}
-
-async function idbSet(key: string, value: string): Promise<void> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(DB_STORE, 'readwrite');
-    tx.objectStore(DB_STORE).put(value, key);
-    tx.oncomplete = () => { db.close(); resolve(); };
-    tx.onerror = () => { db.close(); reject(tx.error); };
-    // Quota failures can surface as an abort without an error event. Without
-    // this the promise would never settle and save failures would go unnoticed.
-    tx.onabort = () => {
-      db.close();
-      reject(tx.error ?? new Error('IndexedDB write aborted'));
-    };
-  });
-}
-
-async function idbGet(key: string): Promise<string | undefined> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(DB_STORE, 'readonly');
-    const req = tx.objectStore(DB_STORE).get(key);
-    req.onsuccess = () => { db.close(); resolve(req.result); };
-    req.onerror = () => { db.close(); reject(req.error); };
-    tx.onabort = () => {
-      db.close();
-      reject(tx.error ?? new Error('IndexedDB read aborted'));
-    };
-  });
-}
-
-async function idbDelete(key: string): Promise<void> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(DB_STORE, 'readwrite');
-    tx.objectStore(DB_STORE).delete(key);
-    tx.oncomplete = () => { db.close(); resolve(); };
-    tx.onerror = () => { db.close(); reject(tx.error); };
-    tx.onabort = () => {
-      db.close();
-      reject(tx.error ?? new Error('IndexedDB delete aborted'));
-    };
-  });
 }
 
 // --- Save session ---
@@ -177,8 +329,8 @@ async function writeSession(session: SavedSession): Promise<SaveSessionResult> {
   const key = getStorageKey(session.pdfInfo);
 
   try {
-    // Write the PDF data first. If this fails we must not leave metadata in
-    // localStorage that points at a paper which can't be opened again.
+    // Write the PDF data first. If this fails we must not leave metadata that
+    // points at a paper which can't be opened again.
     if (session.pdfInfo.data) {
       const dataKey = key + ':pdfData';
       if (writtenPdfData.get(dataKey) !== session.pdfInfo.data) {
@@ -194,7 +346,6 @@ async function writeSession(session: SavedSession): Promise<SaveSessionResult> {
       }
     }
 
-    // Store metadata in localStorage (sync)
     const msMeta = session.markSchemeInfo
       ? {
           id: session.markSchemeInfo.id,
@@ -218,8 +369,8 @@ async function writeSession(session: SavedSession): Promise<SaveSessionResult> {
       parsedMarkSchemeText: session.parsedMarkSchemeText,
       category: session.category ?? '',
     });
-    localStorage.setItem(key, payload);
-    localStorage.setItem(PREFIX + 'lastKey', key);
+    await idbSet(key, payload);
+    await idbSet(LAST_KEY, key);
     return { ok: true };
   } catch (e) {
     console.warn('Failed to save session:', e);
@@ -242,7 +393,7 @@ export function saveSession(session: SavedSession): Promise<SaveSessionResult> {
   return next;
 }
 
-// --- Load session metadata from localStorage (sync) ---
+// --- Load session metadata from IndexedDB ---
 
 interface SessionMeta {
   key: string;
@@ -257,9 +408,9 @@ interface SessionMeta {
   category?: string;
 }
 
-function loadSessionMeta(key: string): SessionMeta | null {
+async function loadSessionMeta(key: string): Promise<SessionMeta | null> {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = await idbGet(key);
     if (!raw) return null;
     const data = JSON.parse(raw);
     if (!data.pdfInfo) return null;
@@ -272,19 +423,19 @@ function loadSessionMeta(key: string): SessionMeta | null {
 // --- Load full session (async, rebuilds PDF from IndexedDB) ---
 
 export async function loadSessionAsync(key?: string): Promise<SavedSession | null> {
-  const storageKey = key || localStorage.getItem(PREFIX + 'lastKey');
+  const storageKey = key || (await idbGet(LAST_KEY).catch(() => undefined));
   if (!storageKey) return null;
 
-  const meta = loadSessionMeta(storageKey);
+  const meta = await loadSessionMeta(storageKey);
   if (!meta) return null;
 
   try {
-    // Load base64 data from IndexedDB. Sessions saved by older builds kept the
-    // PDF data in localStorage, so fall back to it and migrate it across.
     const [storedPdfData, storedMsData] = await Promise.all([
       idbGet(storageKey + ':pdfData'),
       meta.markSchemeInfo ? idbGet(storageKey + ':msData') : Promise.resolve(undefined),
     ]);
+    // Sessions saved by very old builds kept the PDF data inline; migrate those
+    // into the dedicated IndexedDB entries.
     const pdfData = storedPdfData ?? meta.pdfInfo.data;
     const msData = storedMsData ?? meta.markSchemeInfo?.data;
 
@@ -310,7 +461,7 @@ export async function loadSessionAsync(key?: string): Promise<SavedSession | nul
     const pdfInfo: PDFInfo = {
       id: meta.pdfInfo.id,
       filename: normalisePdfFilename(meta.pdfInfo.filename),
-      url: '', // will be set below
+      url: '',
       data: pdfData,
     };
     {
@@ -349,53 +500,54 @@ export async function loadSessionAsync(key?: string): Promise<SavedSession | nul
   }
 }
 
-// --- Legacy sync loader (for initial React state) ---
-
-export function loadLastSessionMeta(): SessionMeta | null {
-  const key = localStorage.getItem(PREFIX + 'lastKey');
-  if (!key) return null;
-  return loadSessionMeta(key);
-}
-
 // --- List all saved sessions ---
 
-export function getAllSavedSessions(): SavedSessionSummary[] {
-  const sessions: SavedSessionSummary[] = [];
-  for (let i = 0; i < localStorage.length; i++) {
-    const k = localStorage.key(i);
-    if (
-      k &&
-      k.startsWith(PREFIX) &&
-      k !== PREFIX + 'lastKey' &&
-      k !== CATEGORIES_KEY
-    ) {
-      try {
-        const raw = localStorage.getItem(k);
-        if (!raw) continue;
-        const data = JSON.parse(raw);
-        if (data.pdfInfo?.filename) {
-          sessions.push({
-            key: k,
+function isSessionMetaKey(key: string): boolean {
+  return (
+    key.startsWith(PREFIX) &&
+    key !== LAST_KEY &&
+    key !== CATEGORIES_KEY &&
+    key !== MIGRATION_FLAG &&
+    !key.endsWith(':pdfData') &&
+    !key.endsWith(':msData')
+  );
+}
+
+export async function getAllSavedSessions(): Promise<SavedSessionSummary[]> {
+  try {
+    const keys = (await idbKeys()).filter(isSessionMetaKey);
+    const sessions = await Promise.all(
+      keys.map(async (key): Promise<SavedSessionSummary | null> => {
+        try {
+          const raw = await idbGet(key);
+          if (!raw) return null;
+          const data = JSON.parse(raw);
+          if (!data.pdfInfo?.filename) return null;
+          return {
+            key,
             filename: normalisePdfFilename(data.pdfInfo.filename),
             category: typeof data.category === 'string' ? data.category : '',
-          });
+          };
+        } catch {
+          // skip corrupt entries
+          return null;
         }
-      } catch {
-        // skip corrupt entries
-      }
-    }
+      }),
+    );
+    return sessions.filter((s): s is SavedSessionSummary => s !== null);
+  } catch {
+    return [];
   }
-  return sessions;
 }
 
 export async function deleteSession(key: string): Promise<void> {
-  localStorage.removeItem(key);
   writtenPdfData.delete(key + ':pdfData');
   writtenPdfData.delete(key + ':msData');
+  await idbDelete(key).catch(() => {});
   await idbDelete(key + ':pdfData').catch(() => {});
   await idbDelete(key + ':msData').catch(() => {});
 }
 
-export function clearLastSessionKey(): void {
-  localStorage.removeItem(PREFIX + 'lastKey');
+export async function clearLastSessionKey(): Promise<void> {
+  await idbDelete(LAST_KEY).catch(() => {});
 }
