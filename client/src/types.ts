@@ -41,7 +41,14 @@ export interface MarkResult {
   score: number;
   totalMarks: number;
   feedback: string;
-  breakdown: { criterion: string; awarded: boolean; marks: number }[];
+  breakdown: {
+    criterion: string;
+    awarded: boolean;
+    /** Marks awarded for this criterion. */
+    marks: number;
+    /** Marks available for this criterion. Absent on marks saved before this was recorded. */
+    maxMarks?: number;
+  }[];
   howToGainMarks?: string;
 }
 

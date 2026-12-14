@@ -557,7 +557,7 @@ Return JSON only. Use markdown for formatting in the text fields.
 - score (number): marks awarded
 - totalMarks (number): total marks available
 - feedback (string): detailed feedback using markdown. Use bullet lists (-) and bold (**) to highlight what the student got right and what they missed, referencing specific mark scheme criteria. Keep it scannable.
-- breakdown: array of { criterion: string, awarded: boolean, marks: number }
+- breakdown: array of { criterion: string, awarded: boolean, marks: number, maxMarks: number }, one entry per question or mark scheme point. marks is the marks awarded for that entry (0 when not awarded). maxMarks is the total marks available for that entry and must always be greater than 0. score must equal the sum of marks, and totalMarks the sum of maxMarks.
 - howToGainMarks (string): markdown-formatted guidance. Use bullet lists (-) with bold (**) for emphasis. For each mark not awarded, state the mark scheme point/definition needed and what the student should add or change to earn it. Be specific and actionable. If the student got full marks, set this to an empty string.`;
 
 function prepareMark(body: any): Executor {

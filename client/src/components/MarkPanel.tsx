@@ -297,13 +297,19 @@ const MarkPanel = forwardRef<MarkPanelHandle, Props>(function MarkPanel({
               {markResult.breakdown && markResult.breakdown.length > 0 && (
                 <div className="result-breakdown">
                   <h4>Breakdown</h4>
-                  {markResult.breakdown.map((item, i) => (
-                    <div key={i} className={`breakdown-item ${item.awarded ? 'awarded' : 'not-awarded'}`}>
-                      <span className="breakdown-icon">{item.awarded ? '✓' : '✗'}</span>
-                      <span className="breakdown-criterion">{item.criterion}</span>
-                      <span className="breakdown-marks">{item.marks}/{item.marks}</span>
-                    </div>
-                  ))}
+                  {markResult.breakdown.map((item, i) => {
+                    const maxMarks = item.maxMarks ?? item.marks;
+                    const awardedMarks = item.awarded ? Math.min(item.marks, maxMarks) : 0;
+                    return (
+                      <div key={i} className={`breakdown-item ${item.awarded ? 'awarded' : 'not-awarded'}`}>
+                        <span className="breakdown-icon">{item.awarded ? '✓' : '✗'}</span>
+                        <span className="breakdown-criterion">{item.criterion}</span>
+                        <span className="breakdown-marks">
+                          {maxMarks > 0 ? `${awardedMarks}/${maxMarks}` : item.marks}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
