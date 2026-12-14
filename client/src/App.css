@@ -1067,6 +1067,13 @@
   cursor: default;
 }
 
+.btn-mark-preparing:disabled {
+  background: var(--color-border, #d4d4d8);
+  color: var(--color-text-muted, #6b7280);
+  opacity: 0.6;
+  cursor: wait;
+}
+
 .spinner-small {
   width: 16px;
   height: 16px;

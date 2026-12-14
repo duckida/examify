@@ -238,12 +238,17 @@ const MarkPanel = forwardRef<MarkPanelHandle, Props>(function MarkPanel({
             )}
 
             <button
-              className="btn-mark"
+              className={`btn-mark ${parsingMarkScheme ? 'btn-mark-preparing' : ''}`}
               onClick={captureAndMark}
               disabled={isLoading || !pdfData}
-              title="Mark this page (Ctrl/Cmd+Enter)"
+              title={parsingMarkScheme ? 'Preparing mark scheme...' : 'Mark this page (Ctrl/Cmd+Enter)'}
             >
-              {isLoading ? (
+              {parsingMarkScheme ? (
+                <>
+                  <div className="spinner-small" />
+                  Preparing mark scheme
+                </>
+              ) : isLoading ? (
                 <>
                   <div className="spinner-small" />
                   {capturing ? 'Rendering page...' : 'Marking...'}
