@@ -117,7 +117,7 @@ function pickOption<T extends string>(value: string | undefined, allowed: readon
 const GEMINI_THINKING_LEVEL = pickOption(
   process.env.GEMINI_THINKING_LEVEL,
   ['minimal', 'low', 'medium', 'high'] as const,
-  'low',
+  'medium',
 );
 
 type Kind = 'mark' | 'parse';
@@ -171,6 +171,18 @@ function buildProviders(opts: {
   }
 
   const providers: Provider[] = [];
+  if (process.env.GOOGLE_GENERATIVE_AI_API_KEY) {
+    providers.push({
+      name: 'gemini',
+      model: google(GEMINI_MODEL),
+      pdfAsFile: true,
+      shrinkImages: false,
+      providerOptions: (k, enableReasoning) =>
+        k === 'mark'
+          ? { google: { thinkingConfig: { thinkingLevel: enableReasoning === false ? 'minimal' : GEMINI_THINKING_LEVEL } } }
+          : undefined,
+    });
+  }
   if (process.env.KILO_API_KEY) {
     const kilo = createOpenRouter({ apiKey: process.env.KILO_API_KEY, baseUrl: KILO_BASE_URL });
     providers.push({
@@ -181,18 +193,6 @@ function buildProviders(opts: {
       providerOptions: (k, enableReasoning) =>
         k === 'mark'
           ? { openrouter: { reasoning: { enabled: enableReasoning !== false, effort: 'medium' } } }
-          : undefined,
-    });
-  }
-  if (process.env.GOOGLE_GENERATIVE_AI_API_KEY) {
-    providers.push({
-      name: 'gemini',
-      model: google(GEMINI_MODEL),
-      pdfAsFile: true,
-      shrinkImages: false,
-      providerOptions: (k, enableReasoning) =>
-        k === 'mark'
-          ? { google: { thinkingConfig: { thinkingLevel: enableReasoning === false ? 'minimal' : GEMINI_THINKING_LEVEL } } }
           : undefined,
     });
   }
