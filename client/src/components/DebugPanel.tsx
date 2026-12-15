@@ -18,7 +18,7 @@ interface QuotaInfo {
 }
 
 const PROVIDER_LABELS: Record<'free' | 'hackclub', string> = {
-  free: 'Free (server: Gemini → Kilo fallback)',
+  free: 'Free (server: Kilo → Gemini fallback)',
   hackclub: 'Hack Club AI',
 };
 
