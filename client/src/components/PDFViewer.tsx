@@ -4,12 +4,7 @@ import DrawingCanvas from './DrawingCanvas';
 import TextBoxes from './TextBoxes';
 import MarkPanel, { type MarkPanelHandle } from './MarkPanel';
 import MarkSchemeModal from './MarkSchemeModal';
-
-const pdfjsWorker = (async () => {
-  const { GlobalWorkerOptions } = await import('pdfjs-dist');
-  GlobalWorkerOptions.workerSrc =
-    'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-})();
+import { loadPdfjs } from '../utils/pdfjs';
 
 interface Props {
   pdfInfo: PDFInfo;
@@ -104,11 +99,10 @@ export default function PDFViewer({
     let cancelled = false;
     (async () => {
       try {
-        await pdfjsWorker;
-        const pdfjsLib = await import('pdfjs-dist');
+        const pdfjsLib = await loadPdfjs();
         const res = await fetch(pdfInfo.url);
         const buffer = await res.arrayBuffer();
-        const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
+        const pdf = await pdfjsLib.getDocument({ data: buffer, isEvalSupported: false }).promise;
         if (cancelled) {
           pdf.destroy();
           return;

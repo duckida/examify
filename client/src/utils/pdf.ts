@@ -1,27 +1,21 @@
-const pdfjsWorkerPromise = (async () => {
-  const { GlobalWorkerOptions } = await import('pdfjs-dist');
-  GlobalWorkerOptions.workerSrc =
-    'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-})();
+import { loadPdfjs } from './pdfjs';
 
 export async function getPDFPageCount(url: string): Promise<number> {
-  await pdfjsWorkerPromise;
-  const pdfjsLib = await import('pdfjs-dist');
+  const pdfjsLib = await loadPdfjs();
 
   const res = await fetch(url);
   const buffer = await res.arrayBuffer();
-  const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
+  const pdf = await pdfjsLib.getDocument({ data: buffer, isEvalSupported: false }).promise;
   const numPages = pdf.numPages;
   pdf.destroy();
   return numPages;
 }
 
 export async function getPDFPageCountFromBuffer(buffer: ArrayBuffer): Promise<number> {
-  await pdfjsWorkerPromise;
-  const pdfjsLib = await import('pdfjs-dist');
+  const pdfjsLib = await loadPdfjs();
   // pdf.js transfers the buffer to its worker, which detaches the caller's
   // ArrayBuffer. Pass a copy so callers can keep using their original data.
-  const pdf = await pdfjsLib.getDocument({ data: buffer.slice(0) }).promise;
+  const pdf = await pdfjsLib.getDocument({ data: buffer.slice(0), isEvalSupported: false }).promise;
   const numPages = pdf.numPages;
   pdf.destroy();
   return numPages;

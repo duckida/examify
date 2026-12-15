@@ -1,10 +1,5 @@
 import { useEffect, useState } from 'react';
-
-const pdfjsWorker = (async () => {
-  const { GlobalWorkerOptions } = await import('pdfjs-dist');
-  GlobalWorkerOptions.workerSrc =
-    'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-})();
+import { loadPdfjs } from '../utils/pdfjs';
 
 interface Props {
   url: string;
@@ -28,12 +23,11 @@ export default function MarkSchemeViewer({ url }: Props) {
 
     (async () => {
       try {
-        await pdfjsWorker;
-        const pdfjsLib = await import('pdfjs-dist');
+        const pdfjsLib = await loadPdfjs();
         const res = await fetch(url);
         if (!res.ok) throw new Error(`Could not load mark scheme (HTTP ${res.status})`);
         const buffer = await res.arrayBuffer();
-        const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
+        const pdf = await pdfjsLib.getDocument({ data: buffer, isEvalSupported: false }).promise;
 
         // Render at ~2x the panel width so the text stays sharp when scaled down.
         const targetWidth = 620;

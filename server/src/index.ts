@@ -3,6 +3,10 @@ import express from 'express';
 import cors from 'cors';
 import path from 'path';
 import fs from 'fs';
+import dns from 'dns';
+import http from 'http';
+import https from 'https';
+import net from 'net';
 import { execFile } from 'child_process';
 import { createOpenRouter } from '@openrouter/ai-sdk-provider';
 import { google } from '@ai-sdk/google';
@@ -14,43 +18,396 @@ import { pdf } from 'pdf-to-img';
 const app = express();
 const PORT = process.env.PORT || 3001;
 
-app.use(cors());
+const MAX_PDF_BYTES = 35 * 1024 * 1024;
+const MAX_PDF_BASE64_CHARS = Math.ceil((MAX_PDF_BYTES * 4) / 3);
+const MAX_IMAGE_BASE64_CHARS = 40 * 1024 * 1024;
+const MAX_RENDER_PAGE = 1000;
+const PDF_FETCH_TIMEOUT_MS = 30_000;
+const MAX_PDF_REDIRECTS = 5;
+
+if (process.env.TRUST_PROXY === '1') app.set('trust proxy', 1);
+app.disable('x-powered-by');
+
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
+// The client is normally served from the same origin (directly by this server
+// or through Vite's /api proxy), so only allow configured dev/extra origins.
+const allowedOrigins = new Set(
+  (process.env.CORS_ORIGINS ??
+    'http://localhost:5173,http://127.0.0.1:5173,http://[::1]:5173')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean),
+);
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin || allowedOrigins.has(origin)) callback(null, true);
+    else callback(null, false);
+  },
+  methods: ['GET', 'POST'],
+  allowedHeaders: ['Content-Type'],
+  maxAge: 600,
+}));
 app.use(express.json({ limit: '50mb' }));
 
-app.get('/api/fetch-pdf', async (req, res) => {
+function rateLimit(windowMs: number, max: number): express.RequestHandler {
+  const hits = new Map<string, { count: number; resetAt: number }>();
+  const cleanup = setInterval(() => {
+    const now = Date.now();
+    for (const [key, entry] of hits) {
+      if (entry.resetAt <= now) hits.delete(key);
+    }
+  }, windowMs);
+  cleanup.unref();
+
+  return (req, res, next) => {
+    const now = Date.now();
+    if (hits.size >= 10_000) {
+      for (const [key, entry] of hits) {
+        if (entry.resetAt <= now) hits.delete(key);
+      }
+      if (hits.size >= 10_000) {
+        const oldest = hits.keys().next().value;
+        if (oldest !== undefined) hits.delete(oldest);
+      }
+    }
+    const key = req.ip || req.socket.remoteAddress || 'unknown';
+    let entry = hits.get(key);
+    if (!entry || entry.resetAt <= now) {
+      entry = { count: 0, resetAt: now + windowMs };
+      hits.set(key, entry);
+    }
+    entry.count++;
+    if (entry.count > max) {
+      res.setHeader('Retry-After', String(Math.ceil((entry.resetAt - now) / 1000)));
+      res.status(429).json({ error: 'Too many requests, please try again later.' });
+      return;
+    }
+    next();
+  };
+}
+
+const expensiveLimiter = rateLimit(60_000, 120);
+
+// --- SSRF-safe PDF fetching ------------------------------------------------
+// Users can paste arbitrary paper URLs, so never let the server talk to private
+// or loopback addresses. Resolve the host, reject internal ranges, then pin the
+// connection to the validated address while keeping the original Host/SNI.
+
+function isPrivateIPv4(ip: string): boolean {
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((p) => !Number.isInteger(p) || p < 0 || p > 255)) {
+    return true;
+  }
+  const [a, b, c] = parts;
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 0 && c === 0) ||
+    (a === 192 && b === 0 && c === 2) ||
+    (a === 192 && b === 168) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113) ||
+    a >= 224
+  );
+}
+
+function parseIPv6(input: string): number[] | null {
+  let value = input.toLowerCase();
+  const zone = value.indexOf('%');
+  if (zone !== -1) value = value.slice(0, zone);
+
+  // Convert a trailing dotted-quad (e.g. ::ffff:127.0.0.1) to two hex groups.
+  if (value.includes('.')) {
+    const colon = value.lastIndexOf(':');
+    const v4 = value.slice(colon + 1);
+    if (net.isIPv4(v4) !== true) return null;
+    const octets = v4.split('.').map(Number);
+    const hex = `${((octets[0] << 8) | octets[1]).toString(16)}:${((octets[2] << 8) | octets[3]).toString(16)}`;
+    value = `${value.slice(0, colon + 1)}${hex}`;
+  }
+
+  const halves = value.split('::');
+  if (halves.length > 2) return null;
+  const parseGroups = (part: string) => (part ? part.split(':') : []);
+  let groups: string[];
+  if (halves.length === 2) {
+    const left = parseGroups(halves[0]);
+    const right = parseGroups(halves[1]);
+    if (left.length + right.length >= 8) return null;
+    groups = [...left, ...Array(8 - left.length - right.length).fill('0'), ...right];
+  } else {
+    groups = parseGroups(value);
+    if (groups.length !== 8) return null;
+  }
+
+  const bytes: number[] = [];
+  for (const group of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(group)) return null;
+    const parsed = parseInt(group, 16);
+    bytes.push((parsed >> 8) & 0xff, parsed & 0xff);
+  }
+  return bytes;
+}
+
+function isPrivateIPv6(ip: string): boolean {
+  const b = parseIPv6(ip);
+  if (!b) return true;
+  // Only global unicast (2000::/3) is acceptable; reject loopback, link-local,
+  // ULA, multicast, IPv4-mapped/compatible and documentation ranges.
+  if ((b[0] & 0xe0) !== 0x20) return true;
+  if (b[0] === 0x20 && b[1] === 0x01 && b[2] === 0x0d && b[3] === 0xb8) return true; // 2001:db8::/32
+  if (b[0] === 0x20 && b[1] === 0x01 && b[2] === 0x00 && b[3] === 0x00) return true; // 2001::/32 Teredo
+  if (b[0] === 0x20 && b[1] === 0x02) return true; // 2002::/16 6to4
+  return false;
+}
+
+function isPrivateAddress(ip: string): boolean {
+  const family = net.isIP(ip);
+  if (family === 4) return isPrivateIPv4(ip);
+  if (family === 6) return isPrivateIPv6(ip);
+  return true;
+}
+
+// Strip IPv6 brackets that URL.hostname includes.
+function bareHostname(hostname: string): string {
+  return hostname.replace(/^\[|\]$/g, '');
+}
+
+function parseExternalUrl(raw: string): URL {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new HttpError(400, 'Invalid URL');
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new HttpError(400, 'Only http and https URLs are allowed');
+  }
+  if (url.username || url.password) {
+    throw new HttpError(400, 'URLs with embedded credentials are not allowed');
+  }
+  const host = bareHostname(url.hostname).toLowerCase();
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.home.arpa')
+  ) {
+    throw new HttpError(400, 'URL points to a disallowed host');
+  }
+  if (net.isIP(host) && isPrivateAddress(host)) {
+    throw new HttpError(400, 'URL points to a disallowed address');
+  }
+  return url;
+}
+
+interface ResolvedAddress {
+  address: string;
+  family: number;
+}
+
+async function resolvePublicAddress(hostname: string): Promise<ResolvedAddress> {
+  const host = bareHostname(hostname);
+  const literalFamily = net.isIP(host);
+  if (literalFamily) {
+    if (isPrivateAddress(host)) throw new HttpError(400, 'URL points to a disallowed address');
+    return { address: host, family: literalFamily };
+  }
+  let results: dns.LookupAddress[];
+  try {
+    results = await dns.promises.lookup(host, { all: true, verbatim: false });
+  } catch {
+    throw new HttpError(502, 'Could not resolve the URL host');
+  }
+  if (results.length === 0) throw new HttpError(502, 'Could not resolve the URL host');
+  for (const result of results) {
+    if (isPrivateAddress(result.address)) {
+      throw new HttpError(400, 'URL points to a disallowed address');
+    }
+  }
+  // Prefer IPv4 when both families are available.
+  const chosen = results.find((r) => r.family === 4) ?? results[0];
+  return { address: chosen.address, family: chosen.family };
+}
+
+interface PdfFetchResponse {
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  body: Buffer;
+}
+
+function requestPdf(url: URL, resolved: ResolvedAddress, timeoutMs: number): Promise<PdfFetchResponse> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+    };
+
+    const transport = url.protocol === 'https:' ? https : http;
+    const request = transport.request({
+      protocol: url.protocol,
+      hostname: bareHostname(url.hostname),
+      port: url.port ? Number(url.port) : (url.protocol === 'https:' ? 443 : 80),
+      path: `${url.pathname}${url.search}`,
+      method: 'GET',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; Examify/1.0)',
+        Accept: 'application/pdf,*/*;q=0.8',
+      },
+      timeout: timeoutMs,
+      lookup: ((_hostname: string, options: any, callback: any) => {
+        if (typeof options === 'function') {
+          callback = options;
+          options = {};
+        }
+        if (options?.all) {
+          callback(null, [{ address: resolved.address, family: resolved.family }]);
+        } else {
+          callback(null, resolved.address, resolved.family);
+        }
+      }) as any,
+    }, (response) => {
+      const status = response.statusCode ?? 0;
+      if ([301, 302, 303, 307, 308].includes(status)) {
+        response.resume();
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve({ status, headers: response.headers, body: Buffer.alloc(0) });
+        }
+        return;
+      }
+
+      const chunks: Buffer[] = [];
+      let total = 0;
+      response.on('data', (chunk: Buffer) => {
+        total += chunk.length;
+        if (total > MAX_PDF_BYTES) {
+          request.destroy(new HttpError(413, 'PDF is too large'));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      response.on('end', () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve({ status, headers: response.headers, body: Buffer.concat(chunks) });
+      });
+      response.on('error', fail);
+    });
+
+    timer = setTimeout(
+      () => request.destroy(new HttpError(504, 'PDF download timed out')),
+      timeoutMs,
+    );
+    request.on('timeout', () => request.destroy(new HttpError(504, 'PDF download timed out')));
+    request.on('error', fail);
+    request.end();
+  });
+}
+
+async function fetchPdfFromUrl(rawUrl: string): Promise<Buffer> {
+  let current = parseExternalUrl(rawUrl);
+  const deadline = Date.now() + PDF_FETCH_TIMEOUT_MS;
+
+  for (let redirects = 0; redirects <= MAX_PDF_REDIRECTS; redirects++) {
+    const resolved = await resolvePublicAddress(current.hostname);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new HttpError(504, 'PDF download timed out');
+
+    const { status, headers, body } = await requestPdf(current, resolved, remaining);
+
+    if ([301, 302, 303, 307, 308].includes(status)) {
+      const location = headers.location;
+      if (!location) throw new HttpError(502, 'Upstream redirect is missing a location');
+      if (redirects === MAX_PDF_REDIRECTS) throw new HttpError(502, 'Too many redirects');
+      let next: URL;
+      try {
+        next = new URL(location, current);
+      } catch {
+        throw new HttpError(502, 'Invalid redirect URL');
+      }
+      current = parseExternalUrl(next.toString());
+      continue;
+    }
+
+    if (status < 200 || status >= 300) {
+      throw new HttpError(502, `Failed to fetch PDF (HTTP ${status})`);
+    }
+    const contentType = String(headers['content-type'] ?? '').toLowerCase();
+    const hasPdfMagic = body.subarray(0, 1024).includes(Buffer.from('%PDF-'));
+    if (!contentType.includes('application/pdf') && !hasPdfMagic) {
+      throw new HttpError(502, 'URL did not return a PDF');
+    }
+    return body;
+  }
+  throw new HttpError(502, 'Too many redirects');
+}
+
+app.get('/api/fetch-pdf', expensiveLimiter, async (req, res) => {
   try {
     const { url } = req.query;
     if (!url || typeof url !== 'string') {
       res.status(400).json({ error: 'URL parameter required' });
       return;
     }
-    const response = await fetch(url);
-    if (!response.ok) {
-      res.status(502).json({ error: `Failed to fetch PDF: ${response.statusText}` });
+    const buffer = await fetchPdfFromUrl(url);
+    res.set('Content-Type', 'application/pdf');
+    res.set('Content-Length', String(buffer.length));
+    res.send(buffer);
+  } catch (error: any) {
+    if (error instanceof HttpError) {
+      res.status(error.status).json({ error: error.message });
       return;
     }
-    const buffer = await response.arrayBuffer();
-    res.set('Content-Type', 'application/pdf');
-    res.send(Buffer.from(buffer));
-  } catch (error: any) {
-    res.status(500).json({ error: error.message || 'Failed to fetch PDF' });
+    console.error('PDF fetch error:', error);
+    res.status(502).json({ error: 'Failed to fetch PDF' });
   }
 });
 
-app.post('/api/render-page', async (req, res) => {
+app.post('/api/render-page', expensiveLimiter, async (req, res) => {
   try {
-    const { pdfData, pageNumber } = req.body;
-    if (!pdfData) {
+    const { pdfData, pageNumber } = req.body ?? {};
+    if (typeof pdfData !== 'string' || pdfData.length < 100) {
       res.status(400).json({ error: 'No PDF data provided' });
+      return;
+    }
+    if (pdfData.length > MAX_PDF_BASE64_CHARS) {
+      res.status(413).json({ error: 'PDF is too large' });
+      return;
+    }
+    const page = pageNumber === undefined || pageNumber === null ? 1 : Number(pageNumber);
+    if (!Number.isInteger(page) || page < 1 || page > MAX_RENDER_PAGE) {
+      res.status(400).json({ error: 'Invalid page number' });
       return;
     }
 
     const dataUrl = `data:application/pdf;base64,${pdfData}`;
     const renderPromise = (async () => {
       const doc = await pdf(dataUrl, { scale: 2 });
-      const pageBuffer = await doc.getPage(pageNumber || 1);
-      doc.destroy();
-      return pageBuffer;
+      try {
+        return await doc.getPage(page);
+      } finally {
+        doc.destroy();
+      }
     })();
     const timeoutPromise = new Promise<never>((_, reject) =>
       setTimeout(() => reject(new Error('Page render timed out')), 30000),
@@ -61,7 +418,7 @@ app.post('/api/render-page', async (req, res) => {
     res.json({ image: base64 });
   } catch (error: any) {
     console.error('Page render error:', error);
-    res.status(500).json({ error: error.message || 'Failed to render page' });
+    res.status(500).json({ error: 'Failed to render page' });
   }
 });
 
@@ -486,6 +843,9 @@ function prepareParse(body: any): Executor {
   if (typeof markSchemePdf !== 'string' || markSchemePdf.length < 100) {
     throw new HttpError(400, 'Invalid mark scheme data');
   }
+  if (markSchemePdf.length > MAX_PDF_BASE64_CHARS) {
+    throw new HttpError(413, 'Mark scheme PDF is too large');
+  }
   return async () => {
     let pageImages: Promise<string[]> | undefined;
     let aiOcrError: unknown;
@@ -564,6 +924,9 @@ function prepareMark(body: any): Executor {
   const { image, pageText, textBoxesText, parsedMarkSchemeText, questionContext, aiProvider, hackClubApiKey, markingModel, enableReasoning } = body ?? {};
   if (typeof image !== 'string' || image.length < 100) {
     throw new HttpError(400, 'Invalid image data');
+  }
+  if (image.length > MAX_IMAGE_BASE64_CHARS) {
+    throw new HttpError(413, 'Image is too large');
   }
   const providers = buildProviders({ aiProvider, hackClubApiKey, modelName: markingModel, kind: 'mark' });
 
@@ -657,8 +1020,8 @@ function syncRoute(kind: Kind): express.RequestHandler {
     }
   };
 }
-app.post('/api/parse-mark-scheme', syncRoute('parse'));
-app.post('/api/mark', syncRoute('mark'));
+app.post('/api/parse-mark-scheme', expensiveLimiter, syncRoute('parse'));
+app.post('/api/mark', expensiveLimiter, syncRoute('mark'));
 
 interface Job {
   status: 'running' | 'done' | 'error';
@@ -677,7 +1040,7 @@ setInterval(() => {
   }
 }, 60_000).unref();
 
-app.post('/api/jobs/:kind', (req, res) => {
+app.post('/api/jobs/:kind', expensiveLimiter, (req, res) => {
   const kind = req.params.kind as Kind;
   if (kind !== 'mark' && kind !== 'parse') {
     res.status(404).json({ error: 'Unknown job type' });
