@@ -305,9 +305,11 @@ const MarkPanel = forwardRef<MarkPanelHandle, Props>(function MarkPanel({
                   {markResult.breakdown.map((item, i) => {
                     const maxMarks = item.maxMarks ?? item.marks;
                     const awardedMarks = item.awarded ? Math.min(item.marks, maxMarks) : 0;
+                    const isPartial = maxMarks > 0 && awardedMarks > 0 && awardedMarks < maxMarks;
+                    const statusClass = isPartial ? 'partial' : item.awarded ? 'awarded' : 'not-awarded';
                     return (
-                      <div key={i} className={`breakdown-item ${item.awarded ? 'awarded' : 'not-awarded'}`}>
-                        <span className="breakdown-icon">{item.awarded ? '✓' : '✗'}</span>
+                      <div key={i} className={`breakdown-item ${statusClass}`}>
+                        <span className="breakdown-icon">{isPartial ? '~' : item.awarded ? '✓' : '✗'}</span>
                         <span className="breakdown-criterion">{item.criterion}</span>
                         <span className="breakdown-marks">
                           {maxMarks > 0 ? `${awardedMarks}/${maxMarks}` : item.marks}

@@ -1180,6 +1180,10 @@
   background: var(--color-success-light);
 }
 
+.breakdown-item.partial {
+  background: var(--color-warning-light);
+}
+
 .breakdown-item.not-awarded {
   background: var(--color-error-light);
 }
@@ -1198,6 +1202,11 @@
 
 .awarded .breakdown-icon {
   background: var(--color-success);
+  color: white;
+}
+
+.partial .breakdown-icon {
+  background: var(--color-warning);
   color: white;
 }
 
