@@ -216,30 +216,40 @@ export default function PDFViewer({
         setShowPenOptions(false);
         return;
       }
-      if (showMsModal || isFormField(e.target)) return;
+      if (showMsModal) return;
 
       const mod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
 
-      if (mod && key === 'z' && !e.shiftKey && !e.altKey) {
-        e.preventDefault();
-        handleUndo();
-        return;
-      }
+      // Modifier shortcuts (mark, zoom) work even while typing in a text box.
       if (mod && !e.shiftKey && !e.altKey) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          markPanelRef.current?.mark();
+          return;
+        }
         if (e.key === '=' || e.key === '+') {
           e.preventDefault();
           setZoom(z => Math.min(z + ZOOM_STEP, ZOOM_MAX));
-        } else if (e.key === '-') {
+          return;
+        }
+        if (e.key === '-') {
           e.preventDefault();
           setZoom(z => Math.max(z - ZOOM_STEP, ZOOM_MIN));
-        } else if (e.key === '0') {
+          return;
+        }
+        if (e.key === '0') {
           e.preventDefault();
           setZoom(1);
-        } else if (e.key === 'Enter') {
-          e.preventDefault();
-          markPanelRef.current?.mark();
+          return;
         }
+      }
+
+      if (isFormField(e.target)) return;
+
+      if (mod && key === 'z' && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        handleUndo();
         return;
       }
       if (e.altKey) return;
